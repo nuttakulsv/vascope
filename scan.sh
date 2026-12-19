@@ -567,10 +567,18 @@ def sanitize_nuclei(event):
     event = obj(event)
     clean = {k: event[k] for k in NUCLEI_KEEP if k in event}
     clean['info'] = {k: v for k, v in obj(event.get('info')).items() if k in NUCLEI_INFO}
-    # limit: long space-free values (keys, JWTs, session ids) are masked; short ones (versions) are evidence
-    clean['extracted-results'] = [v if len(v) < 24 or ' ' in v else f'{v[:4]}…({len(v)} chars)'
-                                  for v in map(str, array(event.get('extracted-results') or []))]
+    clean['extracted-results'] = [mask_extracted(v) for v in map(str, array(event.get('extracted-results') or []))]
     return clean
+
+
+SECRETISH = re.compile(r'(?i)pass|secret|token|bearer|basic\s|auth|cookie|session|key|-----BEGIN')
+
+
+def mask_extracted(value):
+    # limit: errs toward masking; short values without a secret-like word (versions, server names) stay as evidence
+    if SECRETISH.search(value):
+        return f'{value[:4]}…({len(value)} chars)'
+    return re.sub(r'\S{20,}', lambda m: m[0][:4] + '…', value)
 
 
 def js_endpoints(urls, allowed):
@@ -756,8 +764,12 @@ def self_test():
                     raise AssertionError('invalid secret output accepted')
         event = sanitize_nuclei({'template-id': 't', 'matched-at': 'https://a.test/', 'curl-command': canary,
                                  'request': canary, 'response': canary, 'meta': {'x': canary},
-                                 'extracted-results': [canary, 'nginx/1.25'], 'info': {'name': 'n', 'x': canary}})
-        assert canary not in json.dumps(event) and 'nginx/1.25' in event['extracted-results'], event
+                                 'extracted-results': [canary, 'nginx/1.25', 'Bearer ' + canary,
+                                                       '-----BEGIN PRIVATE KEY-----\n' + canary, 'x ' + 'Zq9' * 10],
+                                 'info': {'name': 'n', 'x': canary}})
+        assert canary not in json.dumps(event) and 'Zq9Zq9Zq9' not in json.dumps(event), event
+        assert {'nginx/1.25', 'Apache/2.4.62 (Unix)'} == {mask_extracted('nginx/1.25'),
+                                                         mask_extracted('Apache/2.4.62 (Unix)')}
         assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
         print('self-test: secret canary (plain, nested, malformed JSON, nuclei) passed', flush=True)
         allowed = {origin('https://app.test')}
