@@ -35,7 +35,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
 - `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`)
-- `--header` ใช้สแกนส่วนที่ต้อง login ค่า token จะไม่ถูกเขียนลงไฟล์ใดๆ
+- `--header` ใช้สแกนส่วนที่ต้อง login โดยส่ง header เฉพาะไปยังเว็บที่ได้รับอนุญาต ค่า token จะไม่อยู่บน command line และไม่ถูกเขียนลงไฟล์ผลใดๆ
+- URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP หรือ nuclei ยิง
 - nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก
 - EPSS/KEV ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
 - ฐานข้อมูลที่เก่ากว่า 3 วันจะมีคำเตือน และรายงานจะแสดง "DB … เก่า N วัน" ควรตั้ง cron ให้รัน `./scan.sh --update` ทุกวัน

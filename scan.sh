@@ -552,12 +552,34 @@ def parse_targets(items):
     return targets
 
 
-def js_endpoints(urls):
+def origin(url):
+    parts = split(url)
+    return parts.scheme, parts.hostname, parts.port or {'http': 80, 'https': 443}.get(parts.scheme)
+
+
+NUCLEI_KEEP = ('template-id', 'type', 'host', 'port', 'scheme', 'url', 'matched-at', 'matcher-name', 'extractor-name',
+               'timestamp', 'is_fuzzing_result', 'fuzzing_method', 'fuzzing_parameter', 'fuzzing_position')
+NUCLEI_INFO = ('name', 'severity', 'description', 'remediation', 'reference', 'classification', 'tags')
+
+
+def sanitize_nuclei(event):
+    """Allowlist: curl-command, request, response and meta can carry --header tokens or response secrets."""
+    event = obj(event)
+    clean = {k: event[k] for k in NUCLEI_KEEP if k in event}
+    clean['info'] = {k: v for k, v in obj(event.get('info')).items() if k in NUCLEI_INFO}
+    # limit: long space-free values (keys, JWTs, session ids) are masked; short ones (versions) are evidence
+    clean['extracted-results'] = [v if len(v) < 24 or ' ' in v else f'{v[:4]}…({len(v)} chars)'
+                                  for v in map(str, array(event.get('extracted-results') or []))]
+    return clean
+
+
+def js_endpoints(urls, allowed):
     """Paths quoted in the app's own JS bundles: SPA/API routes a link crawler never clicks to."""
     # limit: regex heuristic, misses paths built at runtime; an OpenAPI import is the upgrade
     found = set()
-    for url in sorted(u for u in urls if re.search(r'\.m?js(?:\?|$)', u))[:50]:
-        origin = '{0.scheme}://{0.netloc}'.format(urlsplit(url))
+    # only bundles served by an authorized origin: a CDN's JS would turn into endpoints on the CDN
+    for url in sorted(u for u in urls if re.search(r'\.m?js(?:\?|$)', u) and origin(u) in allowed)[:50]:
+        base = '{0.scheme}://{0.netloc}'.format(urlsplit(url))
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'va-scan'}), timeout=15) as r:
                 body = r.read(5_000_000).decode('utf-8', 'ignore')
@@ -566,7 +588,7 @@ def js_endpoints(urls):
         for path in JS_PATH.findall(body):
             path = re.sub(r'\$\{[^}]*\}', 'test', path).rstrip('/.')
             if len(path) > 1 and not path.startswith('//') and not STATIC.search(path):
-                found.add(origin + path)
+                found.add(base + path)
     return found
 
 
@@ -586,9 +608,13 @@ def jsonl_into(items):
 def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=()):
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
-    # Header values (tokens) go on the command line of httpx/katana/nuclei and in ZAP's environment;
-    # they are never written to the output directory, meta.json or the report.
-    h = [arg for header in headers for arg in ('-H', header)]
+    # Header values (tokens) reach katana and nuclei through a 0600 file in the work directory, deleted after
+    # the run, and ZAP through its environment: never the command line, the output directory or the report.
+    # httpx only checks that a site is up and gets no header (it cannot read one from a file).
+    h = []
+    if headers:
+        (work / 'headers.txt').write_text('\n'.join(headers) + '\n')
+        h = ['-H', work / 'headers.txt']
     (work / 'targets.txt').write_text('\n'.join(targets) + '\n')
     live, hostports, crawled, endpoints = [], [], set(), []
 
@@ -597,7 +623,7 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
 
         def httpx():
             run(['httpx', '-l', work / 'targets.txt', '-j', '-silent', '-nc', '-duc', '-fr',
-                 '-rl', '20', '-t', '10', '-timeout', '10', '-retries', '1', *h], 600, on_line=jsonl_into(probes))
+                 '-rl', '20', '-t', '10', '-timeout', '10', '-retries', '1'], 600, on_line=jsonl_into(probes))
             write_json(out / 'httpx.json', [dict(fields(p, 'url final_url host port scheme status_code title webserver'),
                                                  tech=strings(p.get('tech'))) for p in probes])
         ok = stage('httpx', httpx) and ok
@@ -624,10 +650,12 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
 
     if 'web' in selected and live:
         (work / 'live.txt').write_text('\n'.join(live) + '\n')
-        ok = stage('katana', lambda: run(['katana', '-list', work / 'live.txt', '-jc', '-d', '3', '-ct', '120s',
+        ok = stage('katana', lambda: run(['katana', '-list', work / 'live.txt', '-fs', 'fqdn', '-jc', '-d', '3', '-ct', '120s',
                                           '-rl', '30', '-c', '5', '-timeout', '10', '-silent', '-duc', *h], 300,
                                          on_line=lambda line: line.strip() and crawled.add(line.decode().strip()))) and ok
-        endpoints = sorted(crawled | js_endpoints(crawled | set(live)))
+        # Everything later (ZAP import, nuclei DAST, auth headers) sees only URLs on an authorized origin
+        allowed = {origin(u) for u in live}
+        endpoints = sorted(u for u in crawled | js_endpoints(crawled | set(live), allowed) if origin(u) in allowed)
         (out / 'endpoints.txt').write_text('\n'.join(endpoints) + '\n')
         coverage.update(urls_crawled=len(crawled), endpoints=len(endpoints))
 
@@ -643,7 +671,7 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 (work / 'dast.txt').write_text('\n'.join(params) + '\n')
                 run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
             with atomic_output(out / 'nuclei.jsonl') as stream:
-                stream.writelines(json.dumps(f) + '\n' for f in findings)
+                stream.writelines(json.dumps(sanitize_nuclei(f)) + '\n' for f in findings)
         ok = stage('nuclei', nuclei) and ok
 
     if 'web' in selected and live:
@@ -726,8 +754,16 @@ def self_test():
                     assert not path.exists()
                 else:
                     raise AssertionError('invalid secret output accepted')
+        event = sanitize_nuclei({'template-id': 't', 'matched-at': 'https://a.test/', 'curl-command': canary,
+                                 'request': canary, 'response': canary, 'meta': {'x': canary},
+                                 'extracted-results': [canary, 'nginx/1.25'], 'info': {'name': 'n', 'x': canary}})
+        assert canary not in json.dumps(event) and 'nginx/1.25' in event['extracted-results'], event
         assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
-        print('self-test: secret canary (plain, nested, malformed JSON) passed', flush=True)
+        print('self-test: secret canary (plain, nested, malformed JSON, nuclei) passed', flush=True)
+        allowed = {origin('https://app.test')}
+        assert origin('https://app.test:443/api?q=1') in allowed and origin('http://app.test/x') not in allowed
+        assert origin('https://cdn.other.test/app.js') not in allowed and origin('https://app.test:8443/') not in allowed
+        print('self-test: endpoint scope keeps only authorized origins', flush=True)
 
         # A child ignoring TERM forces escalation to KILL even after its parent
         # exits. A pipe reports the child's PID without creating a raw log.

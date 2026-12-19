@@ -21,6 +21,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 - **Safe by default.**
   - No attack payloads unless you pass `--active`.
   - Remote scans refuse to start without an authorization reference, and that reference is printed in the report.
+  - Crawled and JS-extracted URLs are cut down to the authorized origins before anything active or authenticated touches them.
   - Nuclei runs without out-of-band callbacks to third-party servers.
 - **Secrets stay secret.** Scanner output is copied through an allowlist, so raw keys, passwords and tokens never reach the output folder or the report. A self-test proves this with a canary.
 - **Client data stays local.** The EPSS and KEV feeds are downloaded whole and cached, so your client's CVE list is never sent to anyone.
@@ -92,7 +93,7 @@ open out/*/report.xlsx
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
 | `--active` | also send attack payloads (ZAP active scan, Nuclei DAST) |
 | `--openapi URL\|FILE` | import every operation of an OpenAPI/Swagger spec into ZAP |
-| `--header "Name: value"` | send a header (such as a bearer token or cookie) with web requests; never written to disk, though visible in the local process list during the scan |
+| `--header "Name: value"` | send a header (such as a bearer token or cookie) to the authorized sites only; kept off the command line and out of every output |
 | `--only LIST` | subset of `trivy,grype,secrets,network,web,tls` |
 | `--out DIR` | empty output folder (default `out/<UTC time>`) |
 | `--check` / `--update` / `--self-test` | tool check, database refresh, built-in safety tests |
