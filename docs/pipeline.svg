@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 440" width="980" height="440" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title>VAScope pipeline: inputs, discovery, paired scanners, correlation, Excel report</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8b95a5"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#eef2f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="980" height="440" rx="16" fill="url(#bg)"/>
+
+  <!-- column titles -->
+  <g font-size="12" font-weight="700" fill="#64748b" letter-spacing="1.2">
+    <text x="30" y="38">INPUT</text>
+    <text x="196" y="38">DISCOVER</text>
+    <text x="392" y="38">SCAN IN PAIRS</text>
+    <text x="664" y="38">CORRELATE</text>
+    <text x="840" y="38">REPORT</text>
+  </g>
+
+  <!-- inputs -->
+  <g font-size="13" fill="#0f172a">
+    <rect x="30" y="60" width="140" height="58" rx="10" fill="#fff" stroke="#cbd5e1"/>
+    <text x="44" y="84" font-weight="600">Source code</text>
+    <text x="44" y="103" font-size="11" fill="#64748b">repo, release, build</text>
+    <rect x="30" y="134" width="140" height="58" rx="10" fill="#fff" stroke="#cbd5e1"/>
+    <text x="44" y="158" font-weight="600">URLs / scope</text>
+    <text x="44" y="177" font-size="11" fill="#64748b">+ authorization ref</text>
+    <rect x="30" y="208" width="140" height="58" rx="10" fill="#fff" stroke="#cbd5e1"/>
+    <text x="44" y="232" font-weight="600">OpenAPI spec</text>
+    <text x="44" y="251" font-size="11" fill="#64748b">+ auth header</text>
+  </g>
+
+  <!-- discovery -->
+  <g font-size="12" fill="#0f172a">
+    <rect x="196" y="60" width="170" height="206" rx="10" fill="#fff" stroke="#cbd5e1"/>
+    <text x="212" y="86" font-weight="600" font-size="13">Assets &amp; endpoints</text>
+    <text x="212" y="112">httpx · live web, tech</text>
+    <text x="212" y="136">naabu + Nmap · ports</text>
+    <text x="212" y="160">katana · crawl</text>
+    <text x="212" y="184">JS bundle routes</text>
+    <text x="212" y="208">Syft · SBOM</text>
+    <text x="212" y="244" font-size="11" fill="#64748b">feeds every scanner</text>
+  </g>
+
+  <!-- paired scanners -->
+  <g font-size="12" fill="#0f172a">
+    <g>
+      <rect x="392" y="60" width="246" height="34" rx="8" fill="#e0f2fe" stroke="#7dd3fc"/>
+      <text x="404" y="82"><tspan font-weight="700">Dependencies</tspan>  Trivy ⇄ Grype</text>
+    </g>
+    <g>
+      <rect x="392" y="102" width="246" height="34" rx="8" fill="#fce7f3" stroke="#f9a8d4"/>
+      <text x="404" y="124"><tspan font-weight="700">Secrets</tspan>  Gitleaks ⇄ TruffleHog</text>
+    </g>
+    <g>
+      <rect x="392" y="144" width="246" height="34" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+      <text x="404" y="166"><tspan font-weight="700">Web / API</tspan>  ZAP ⇄ Nuclei</text>
+    </g>
+    <g>
+      <rect x="392" y="186" width="246" height="34" rx="8" fill="#dcfce7" stroke="#86efac"/>
+      <text x="404" y="208"><tspan font-weight="700">Network</tspan>  Nmap ⇄ Nuclei</text>
+    </g>
+    <g>
+      <rect x="392" y="228" width="246" height="34" rx="8" fill="#ede9fe" stroke="#c4b5fd"/>
+      <text x="404" y="250"><tspan font-weight="700">TLS / IaC</tspan>  testssl.sh · Trivy</text>
+    </g>
+  </g>
+
+  <!-- correlate -->
+  <g font-size="12" fill="#0f172a">
+    <rect x="664" y="60" width="150" height="206" rx="10" fill="#fff" stroke="#cbd5e1"/>
+    <text x="678" y="86" font-weight="600" font-size="13">One finding list</text>
+    <text x="678" y="112">dedupe + merge</text>
+    <text x="678" y="136">CVE ⇄ GHSA alias</text>
+    <text x="678" y="160">2 tools = confirmed</text>
+    <text x="678" y="184">CVSS · EPSS</text>
+    <text x="678" y="208">CISA KEV</text>
+    <text x="678" y="244" font-size="11" fill="#64748b">feeds cached locally</text>
+  </g>
+
+  <!-- report -->
+  <g font-size="12" fill="#0f172a">
+    <rect x="840" y="60" width="112" height="206" rx="10" fill="#0f766e"/>
+    <text x="854" y="88" font-weight="700" font-size="14" fill="#fff">report</text>
+    <text x="854" y="106" font-weight="700" font-size="14" fill="#fff">.xlsx</text>
+    <text x="854" y="136" fill="#ccfbf1">summary</text>
+    <text x="854" y="158" fill="#ccfbf1">findings</text>
+    <text x="854" y="180" fill="#ccfbf1">evidence</text>
+    <text x="854" y="202" fill="#ccfbf1">fix advice</text>
+    <text x="854" y="224" fill="#ccfbf1">review status</text>
+  </g>
+
+  <!-- arrows -->
+  <g stroke="#8b95a5" stroke-width="1.6" fill="none" marker-end="url(#arrow)">
+    <path d="M170 89 H192"/>
+    <path d="M170 163 H192"/>
+    <path d="M170 237 H192"/>
+    <path d="M366 163 H388"/>
+    <path d="M638 163 H660"/>
+    <path d="M814 163 H836"/>
+  </g>
+
+  <!-- guard rails -->
+  <rect x="30" y="296" width="922" height="118" rx="12" fill="#fff" stroke="#cbd5e1"/>
+  <text x="50" y="324" font-size="12" font-weight="700" fill="#64748b" letter-spacing="1.2">SAFE BY DEFAULT</text>
+  <g font-size="12.5" fill="#0f172a">
+    <text x="50" y="352">● No attack payloads unless <tspan font-family="SFMono-Regular, Menlo, monospace">--active</tspan></text>
+    <text x="50" y="378">● Every remote scan needs a written authorization reference</text>
+    <text x="50" y="404">● No out-of-band callbacks to third-party servers</text>
+    <text x="510" y="352">● Raw secrets never reach disk or the report</text>
+    <text x="510" y="378">● CVE lists never leave the machine (full feeds cached)</text>
+    <text x="510" y="404">● Tool versions and database dates in every report</text>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+# local environment and data
+.venv/
+__pycache__/
+cache/
+out/
+bench/
+tools/
+PLAN.md
+.DS_Store
+# reports contain client findings; only the sample is published
+*.xlsx
+!docs/sample-report.xlsx

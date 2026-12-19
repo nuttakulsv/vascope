@@ -1,0 +1,198 @@
+# VAScope
+
+**VA scan แบบ open source ที่ตรวจทุกข้อด้วยเครื่องมือ 2 ตัว แล้วออกรายงาน Excel ที่ใส่ในรายงานส่งลูกค้าหรือผู้ตรวจได้**
+
+[English](README.md)
+
+เครื่องมือ VA แบบเสียเงินราคาสูงมาก และ scanner ตัวเดียวไม่ว่าจะดีแค่ไหนก็ยังหลุดบางข้อ และรายงานบางข้อที่ไม่มีอยู่จริง
+VAScope ไม่เขียน scanner engine เอง แต่เอาเครื่องมือ open source ที่ดีที่สุดมาสแกน **เป็นคู่**
+รวมผลเป็นรายการเดียว บอกว่าข้อไหน 2 เครื่องมือเห็นตรงกัน จัดลำดับตามข้อมูลการโจมตีจริง แล้วออกรายงานที่ลูกค้าหรือผู้ตรวจอ่านได้
+
+ขั้นตอน: สั่งสแกน → รวมผล → จัดลำดับ → **คนยืนยัน** → ออกรายงาน → สแกนซ้ำหลังแก้
+
+![VAScope pipeline](docs/pipeline.svg)
+
+## วิธีใช้
+
+```bash
+# ติดตั้งครั้งแรก (macOS)
+git clone https://github.com/nuttakulsv/vascope.git && cd vascope
+brew bundle                                          # ติดตั้ง scanner ทั้งหมดตาม Brewfile
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+./scan.sh --check                                    # เช็กเครื่องมือ เวอร์ชัน และวันที่ของฐานข้อมูลช่องโหว่
+./scan.sh --update                                   # อัปเดต Trivy DB + Java DB, Grype DB, nuclei templates, ZAP add-on (ต้องใช้ network)
+./scan.sh --code /path/to/project                    # dependency + config + secret
+./scan.sh --target https://app.example.com --auth-ref "PO-2026-001"           # เว็บ + network + TLS แบบไม่โจมตี
+./scan.sh --scope scope.txt --auth-ref "PO-2026-001" --active                # เพิ่ม ZAP active scan + nuclei DAST
+./scan.sh --target https://api.example.com --auth-ref "PO-2026-001" \
+  --openapi https://api.example.com/api-json --header "Authorization: Bearer $TOKEN" --active   # API ที่ต้อง login
+./scan.sh --code ./app --target https://app.example.com --auth-ref "..." --only web,secrets
+.venv/bin/python report.py out/<run>                 # ออกรายงานใหม่จากผลดิบเดิม (เขียนทับ report.xlsx)
+```
+
+- ผลอยู่ที่ `out/<เวลา UTC>/` รายงานคือ `report.xlsx` ตัวอย่างรายงานจริง: [docs/sample-report.xlsx](docs/sample-report.xlsx) (สแกน OWASP Juice Shop)
+- ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
+- ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
+- `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`)
+- `--header` ใช้สแกนส่วนที่ต้อง login ค่า token จะไม่ถูกเขียนลงไฟล์ใดๆ
+- nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก
+- EPSS/KEV ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
+- ฐานข้อมูลที่เก่ากว่า 3 วันจะมีคำเตือน และรายงานจะแสดง "DB … เก่า N วัน" ควรตั้ง cron ให้รัน `./scan.sh --update` ทุกวัน
+- Java/Spring: ให้สแกน jar ที่ build แล้ว (`target/*.jar`) จะเห็น dependency ครบกว่าสแกน `pom.xml`
+
+### สิ่งที่ต่อเข้า `scan.sh` แล้ว
+
+| ประเภท | ตัวหลัก | ตัวตรวจทาน |
+|---|---|---|
+| Dependency | Trivy (อ่านทั้ง lock file และ package ที่ติดตั้งแล้ว) | Grype (ใช้ SBOM จาก Syft) |
+| Secret | Gitleaks | TruffleHog |
+| Config (Dockerfile, K8s, Terraform) | Trivy | – |
+| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (DAST เมื่อใส่ `--active`) |
+| Network | naabu + Nmap | Nuclei |
+| TLS | testssl.sh | – |
+
+ส่วนที่ยังไม่ได้ต่อเข้า เช่น Greenbone, DefectDojo, Dependency-Track, Lynis และ Opengrep อยู่ใน roadmap ตามตารางด้านล่าง
+
+## ชุดเครื่องมือเต็ม (รวมส่วนที่อยู่ใน roadmap)
+
+| ขั้นตอน | ใช้ (open source) | ทำอะไร | ได้อะไรไปใส่รายงาน | ถ้ามีงบ (เสียเงิน) |
+|---|---|---|---|---|
+| 1. หาเป้าหมาย | subfinder, httpx, naabu, Nmap, katana (+ Amass) | หา subdomain, เว็บ, port, service, URL | รายชื่อ asset ในหัวข้อขอบเขต | Censys ASM / Cortex Xpanse |
+| 2. Network / Server | Greenbone CE + Nuclei | หา CVE ของ OS และ service | CVE, CVSS, plugin ID | **Nessus Professional** |
+| 3. Web app | ZAP + Nuclei | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + request/response | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
+| 4. Dependency / Container | Trivy + Grype (Syft) | หา library และ image ที่มี CVE | CVE + เวอร์ชันที่ต้องอัปเกรด | Snyk / Black Duck |
+| 5. SSL/TLS | testssl.sh + Nuclei | ตรวจ protocol, cipher, certificate | ผลการตั้งค่า TLS | ไม่ต้องซื้อ ใช้ตัวฟรีก็พอ |
+| 6. Secret ที่หลุด | TruffleHog + Gitleaks | หา key/password ที่หลุด | ยืนยันว่า key ยังใช้ได้หรือไม่ | GitGuardian |
+| 7. ตรวจในเครื่อง | Lynis, OpenSCAP, Docker Bench | ตรวจ hardening เทียบ CIS | จำนวนข้อที่ผ่าน/ไม่ผ่าน CIS | CIS-CAT Pro (ของ CIS เอง) |
+| 8. รวมผล | DefectDojo | ตัดผลซ้ำ ติดตามการแก้ ออกรายงาน | ตัวรายงาน + ผลสแกนซ้ำ | PlexTrac / DefectDojo Pro |
+| 9. เฝ้าดูต่อเนื่อง | Dependency-Track | แจ้งเตือน CVE ใหม่ | ประวัติช่องโหว่ระหว่างรอบ | Snyk (ใช้ร่วมกับข้อ 4) |
+| 10. วัดความแม่น | Juice Shop, DVWA, OWASP Benchmark | สแกนแอปที่รู้ช่องโหว่อยู่แล้ว | ตัวเลขยืนยันว่า scanner เจอจริง | จ้าง pentest บุคคลที่สามมาเทียบผล |
+| ถ้าลูกค้าใช้ cloud / K8s | Prowler, Kubescape, kube-bench | ตรวจค่าตั้ง cloud และ Kubernetes | ผลเทียบ CIS | Wiz |
+| ถ้าต้องสแกน source code | Opengrep | หาช่องโหว่ใน code | CWE + บรรทัดที่พบ | Checkmarx / Veracode / Semgrep (เสียเงิน) |
+
+ถ้ามีงบจำกัด ให้ซื้อ **Nessus Professional** กับ **Burp Suite Professional** ก่อน ทั้งสองตัวเป็นที่รู้จักของผู้ตรวจ และคิดราคาต่อคนหรือต่อเครื่อง ไม่ได้คิดตามจำนวน asset
+ราคาให้ขอใบเสนอราคาจากผู้ขายโดยตรง เพราะเปลี่ยนบ่อยและต่างกันตามขนาดงาน
+
+---
+
+## ชุดที่ใช้ (เรียงตามขั้นตอน)
+
+### 1. หาเป้าหมาย (Discovery)
+ของที่ไม่รู้ว่ามีอยู่ก็จะไม่ถูกสแกน ขั้นนี้จึงต้องทำให้ครบก่อน
+
+| เครื่องมือ | หน้าที่ | GitHub | License |
+|---|---|---|---|
+| subfinder | หา subdomain ทั้งหมด | github.com/projectdiscovery/subfinder | MIT |
+| httpx | เช็กว่า host ไหนมีเว็บเปิดอยู่ และใช้ tech อะไร | github.com/projectdiscovery/httpx | MIT |
+| naabu | สแกน port แบบเร็ว | github.com/projectdiscovery/naabu | MIT |
+| Nmap | ระบุ service และเวอร์ชันของแต่ละ port | github.com/nmap/nmap | NPSL |
+| katana | ไล่เก็บทุก URL และ endpoint ของเว็บ | github.com/projectdiscovery/katana | MIT |
+| Amass | หา asset แบบลึก (ใช้กับลูกค้าที่มีโดเมนเยอะ) | github.com/owasp-amass/amass | Apache-2.0 |
+
+### 2. สแกนช่องโหว่: แต่ละประเภทใช้ 2 ตัวตรวจทานกัน
+ถ้าตัวหนึ่งเจอแต่อีกตัวไม่เจอ ให้คนเข้าไปดูเอง วิธีนี้ช่วยลดทั้งการหลุดช่องโหว่และ false positive
+
+| ประเภท | ตัวหลัก | ตัวตรวจทาน |
+|---|---|---|
+| Network / Server | Greenbone Community Edition (OpenVAS) | Nuclei |
+| Web app | ZAP | Nuclei |
+| Dependency / Container | Trivy | Grype (ใช้ Syft ทำ SBOM) |
+| SSL/TLS | testssl.sh | Nuclei (ssl templates) |
+| Secret ที่หลุด | TruffleHog (ทดสอบว่า key ยังใช้ได้จริงหรือไม่) | Gitleaks |
+
+| เครื่องมือ | GitHub | License |
+|---|---|---|
+| Greenbone / OpenVAS | github.com/greenbone/openvas-scanner | GPL-2.0 |
+| Nuclei | github.com/projectdiscovery/nuclei (template: projectdiscovery/nuclei-templates) | MIT |
+| ZAP (เดิมชื่อ OWASP ZAP) | github.com/zaproxy/zaproxy | Apache-2.0 |
+| Trivy | github.com/aquasecurity/trivy | Apache-2.0 |
+| Grype | github.com/anchore/grype | Apache-2.0 |
+| Syft | github.com/anchore/syft | Apache-2.0 |
+| testssl.sh | github.com/testssl/testssl.sh | GPL-2.0 |
+| TruffleHog | github.com/trufflesecurity/trufflehog | AGPL-3.0 |
+| Gitleaks | github.com/gitleaks/gitleaks | MIT |
+
+Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าลูกค้าอนุญาต วิธีนี้จะเห็น patch level ที่การสแกนจากภายนอกมองไม่เห็น
+
+### 3. ตรวจจากในเครื่อง (ต้องได้สิทธิ์เข้าเครื่อง)
+
+| เครื่องมือ | หน้าที่ | GitHub | License |
+|---|---|---|---|
+| Lynis | ตรวจการ hardening ของ Linux server | github.com/CISOfy/lynis | GPL-3.0 |
+| OpenSCAP | ตรวจค่าตั้งเทียบกับ CIS Benchmark (ใช้มาตรฐาน SCAP ของ NIST) | github.com/OpenSCAP/openscap | LGPL-2.1 |
+| Docker Bench for Security | ตรวจค่าตั้งของ Docker host ตาม CIS (repo อัปเดตล่าสุดเมื่อ 2026-06 ช้ากว่าตัวอื่น) | github.com/docker/docker-bench-security | Apache-2.0 |
+
+### 4. รวมผลและเฝ้าดูต่อเนื่อง
+
+| เครื่องมือ | หน้าที่ | GitHub | License |
+|---|---|---|---|
+| DefectDojo | รวมผลจากทุกตัว ตัดผลซ้ำ ติดตามการแก้ ออกรายงาน | github.com/DefectDojo/django-DefectDojo | BSD-3-Clause |
+| Dependency-Track | รับ SBOM ไปครั้งเดียว แล้วแจ้งเตือนเองเมื่อมี CVE ใหม่กระทบ library ที่ใช้อยู่ | github.com/DependencyTrack/dependency-track | Apache-2.0 |
+
+### 5. วัดความแม่นของระบบเรา (ใช้ภายในเท่านั้น)
+นำ pipeline ไปสแกนแอปที่ตั้งใจทำให้มีช่องโหว่ แล้ววัดว่าเราเจอได้กี่ข้อจากที่รู้อยู่แล้วว่ามี
+ให้รันทุกครั้งที่เปลี่ยนเครื่องมือหรือเวอร์ชัน และเก็บตัวเลขไว้เป็นหลักฐานว่าระบบเชื่อถือได้
+**แอปพวกนี้ให้รันในเครื่องหรือ network ปิดเท่านั้น ห้ามเปิดออก internet**
+
+| แอป | ใช้วัด | GitHub | License |
+|---|---|---|---|
+| OWASP Juice Shop | สแกนเว็บ (ZAP, Nuclei) | github.com/juice-shop/juice-shop | MIT |
+| DVWA | สแกนเว็บ (ZAP, Nuclei) | github.com/digininja/DVWA | GPL-3.0 |
+| OWASP Benchmark | ความแม่นของ DAST/SAST (มีคำตอบให้เทียบ) | github.com/OWASP-Benchmark/BenchmarkJava | GPL-2.0 |
+
+---
+
+## ใช้เมื่อลูกค้ามีระบบแบบนั้น
+
+| เครื่องมือ | ใช้เมื่อ | GitHub | License |
+|---|---|---|---|
+| Prowler | ลูกค้าใช้ AWS, GCP หรือ Azure | github.com/prowler-cloud/prowler | Apache-2.0 |
+| Kubescape | ลูกค้าใช้ Kubernetes | github.com/kubescape/kubescape | Apache-2.0 |
+| kube-bench | ลูกค้าใช้ Kubernetes (ตรวจตาม CIS) | github.com/aquasecurity/kube-bench | Apache-2.0 |
+| Opengrep | ต้องสแกน source code (เลือกตัวนี้แทน Semgrep เพราะ rule ของ Semgrep มีข้อจำกัดเชิงพาณิชย์) | github.com/opengrep/opengrep | LGPL-2.1 |
+
+## ไม่ใช้ (พร้อมเหตุผล)
+
+- **WPScan**: ถ้าใช้เชิงพาณิชย์ต้องซื้อ license
+- **Nikto**: ฐานข้อมูลของมันไม่ได้อยู่ใต้ GPL และถ้าใช้เชิงพาณิชย์มีเงื่อนไขแยก (cirt.net/Nikto-Licensing) นอกจากนั้นงานทับกับ Nuclei
+- **sslyze**: งานทับกับ testssl.sh
+- **Checkov**: Trivy ตรวจ IaC ได้อยู่แล้ว
+- **OSV-Scanner**: Grype ทำหน้าที่ตรวจทาน Trivy อยู่แล้ว
+- **Nessus Essentials**: ไม่ใช่ open source ใช้ได้แค่เทียบผลกับ Greenbone (ฟรีไม่เกิน 5 IP, license 30 วัน ตามเอกสาร Tenable ณ 2026-12-19; Essentials Plus 20 IP)
+
+---
+
+## ทำให้รายงานเชื่อถือได้
+
+### ทุก finding ต้องมีข้อมูลเหล่านี้
+- รหัส finding ของเรา, ชื่อ, ระดับความรุนแรง
+- คะแนน CVSS พร้อม vector และระบุเวอร์ชันที่ใช้ (v3.1 หรือ v4.0)
+- Asset ที่ได้รับผลกระทบ (host / URL / port)
+- CVE และ/หรือ CWE
+- หลักฐาน: request/response, screenshot หรือ output ของเครื่องมือ
+- เครื่องมือที่เจอ + เวอร์ชัน + template/plugin ID
+- สถานะ: ยืนยันโดยคนแล้ว หรือยังไม่ยืนยัน (**ข้อที่เป็น High/Critical ต้องยืนยันทุกข้อก่อนใส่รายงาน**)
+- ลำดับความสำคัญ: ดู CVSS (ความรุนแรง) + EPSS (โอกาสถูกใช้โจมตีจริง) + อยู่ใน CISA KEV หรือไม่ (กำลังถูกโจมตีอยู่จริง)
+- วิธีแก้ + ลิงก์อ้างอิง
+
+### ทุกรายงานต้องมีหัวข้อเหล่านี้
+- สรุปสำหรับผู้บริหาร: จำนวนช่องโหว่แยกตามระดับความรุนแรง
+- ขอบเขต + หลักฐานว่าได้รับอนุญาต + ช่วงวันเวลาที่สแกน
+- วิธีการ โดยอ้างมาตรฐาน: NIST SP 800-115, OWASP WSTG / OWASP Top 10, CIS Benchmarks
+- รายชื่อเครื่องมือ + เวอร์ชัน + วันที่ของฐานข้อมูลช่องโหว่ (Greenbone feed, Nuclei templates, Trivy DB) เพื่อให้ทำซ้ำได้
+- ข้อจำกัด: สิ่งที่ไม่ได้สแกน, VA ไม่ใช่ pentest, ผลถูกต้อง ณ วันที่สแกนเท่านั้น
+- ผลการสแกนซ้ำหลังแก้
+
+---
+
+## ข้อควรระวัง
+
+- สแกนได้เฉพาะระบบของเราเอง หรือระบบที่ได้รับอนุญาตเป็นลายลักษณ์อักษร
+- ดาวน์โหลดจาก Releases ของ repo ทางการเท่านั้น ระบุเวอร์ชันให้ชัด (ไม่ใช้ `latest`) และตรวจ checksum หรือ signature
+- License:
+  - AGPL (TruffleHog): ใช้ตามเดิมไม่มีภาระ แต่ถ้าแก้โค้ดแล้วเปิดให้คนอื่นใช้ผ่านเครือข่าย ต้องเปิดโค้ดส่วนที่แก้
+  - NPSL (Nmap): ถ้าจะแจกจ่ายหรือฝัง Nmap ไปในซอฟต์แวร์ที่ขาย ต้องซื้อ OEM license
+  - ถ้าจะขายเป็นบริการ ให้เช็ก license ของทุกตัวอีกครั้ง
+- PCI DSS external scan ต้องใช้ ASV ที่ได้รับรองเท่านั้น สแกนเองแทนไม่ได้
+- ถ้าลูกค้าเป็นหน่วยงานรัฐหรือต้องผ่านผู้ตรวจ ให้ถามก่อนว่าต้องการรายงานรูปแบบไหน และยอมรับรายงานที่เราทำเองหรือไม่

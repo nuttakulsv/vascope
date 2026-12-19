@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install report dependency
+        run: python -m venv .venv && .venv/bin/pip install -r requirements.txt
+      - name: Shell syntax
+        run: bash -n scan.sh
+      - name: Report self-test (merge, corroboration, secret and formula safety)
+        run: .venv/bin/python report.py --selftest
+      - name: Pipeline self-test (secret sanitizers, watchdog)
+        run: ./scan.sh --self-test
+      - name: Usage guards
+        run: |
+          ./scan.sh --target http://127.0.0.1 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
+          ./scan.sh --code . --active >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
+          ./scan.sh --target http://127.0.0.1 --auth-ref x --header 'no colon' >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
+          echo "guards ok"

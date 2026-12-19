@@ -1,0 +1,839 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+export GOMAXPROCS=2
+export SYFT_CHECK_FOR_APP_UPDATE=false
+export GRYPE_CHECK_FOR_APP_UPDATE=false
+export GRYPE_DB_AUTO_UPDATE=false
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo 'error: python3 is required' >&2
+    exit 1
+fi
+
+# Python owns process groups, JSON pipes and atomic output files. The shell
+# entry point works with the Bash 3.2 shipped by macOS.
+exec python3 - "$(cd "$(dirname "$0")" && pwd -P)" "$@" <<'PY'
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from urllib.parse import urlsplit
+
+HERE = Path(sys.argv[1])
+REPORT_PYTHON = HERE / '.venv/bin/python'
+SCANNERS = ('trivy', 'syft', 'grype', 'gitleaks', 'trufflehog')
+REMOTE = ('httpx', 'naabu', 'nmap', 'katana', 'nuclei', 'zap', 'testssl')
+ZAP_BIN = os.environ.get('ZAP_BIN', '/Applications/ZAP.app/Contents/Java/zap.sh')
+ZAP_CACHE = HERE / 'cache' / 'zap'  # add-ons refreshed by --update, copied into each run's fresh ZAP home
+STALE_DAYS = 3
+JAVA_DB = Path(os.environ.get('TRIVY_CACHE_DIR') or Path.home() / (
+    'Library/Caches' if sys.platform == 'darwin' else '.cache') / 'trivy') / 'java-db' / 'metadata.json'
+BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh'}
+LOCAL_STAGES, REMOTE_STAGES = {'trivy', 'grype', 'secrets'}, {'network', 'web', 'tls'}
+TARGET_RE = re.compile(r'(?:https?://)?[A-Za-z0-9.-]+(?::\d{1,5})?(?:/\S*)?')
+JS_PATH = re.compile(r'(?:[`"\']|\})(/[A-Za-z0-9_\-][A-Za-z0-9_\-./]*'
+                     r'(?:\?[A-Za-z0-9_\-]+=[^`"\'\s&]*(?:&[A-Za-z0-9_\-]+=[^`"\'\s&]*)*)?)')
+STATIC = re.compile(r'\.(?:m?js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|webp|mp4|webm)(?:\?|$)', re.I)
+
+
+class UsageError(Exception):
+    pass
+
+
+class ToolError(Exception):
+    def __init__(self, message, status='failed'):
+        super().__init__(message)
+        self.status = status
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        raise UsageError(message)
+
+
+def terminate_group(process):
+    # The leader can exit before a child holding the stdout pipe does.
+    def send(sig):
+        process.poll()  # Reap an exited leader before killpg (macOS zombies can return EPERM).
+        try:
+            os.killpg(process.pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            # The leader may have exited between poll() and killpg().
+            if process.poll() is None:
+                raise
+            try:
+                os.killpg(process.pid, sig)
+                return True
+            except ProcessLookupError:
+                return False
+
+    if send(signal.SIGTERM):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            process.poll()
+            if not send(0):
+                break
+            time.sleep(0.1)
+        send(signal.SIGKILL)
+    process.wait()
+
+
+def run(command, timeout, on_line=None, env=None):
+    """Watch the entire process group, including time spent draining stdout."""
+    deadline = time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(
+            [str(arg) for arg in command], start_new_session=True, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        raise ToolError('could not start command', 'unavailable') from None
+
+    buffer = bytearray()
+    try:
+        with process.stdout, selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolError('watchdog deadline exceeded', 'timeout')
+                if not selector.select(remaining):
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                if on_line is not None:
+                    lines = buffer.split(b'\n')
+                    buffer = lines.pop()
+                    for line in lines:
+                        on_line(line)
+            if on_line is not None and buffer:
+                on_line(buffer)
+            try:
+                exit_code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise ToolError('watchdog deadline exceeded', 'timeout') from None
+            if exit_code:
+                raise ToolError(f'command exited {exit_code}')
+        return bytes(buffer) if on_line is None else b''
+    except BaseException:
+        terminate_group(process)
+        raise
+
+
+@contextmanager
+def atomic_output(path):
+    # Only sanitized content is ever written, even to the staging file.
+    fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            yield stream
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def write_json(path, data):
+    with atomic_output(path) as stream:
+        json.dump(data, stream, ensure_ascii=True, allow_nan=False)
+        stream.write('\n')
+
+
+def parse_json(raw):
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise ToolError('invalid JSON output (payload suppressed)') from None
+
+
+def obj(value):
+    if not isinstance(value, dict):
+        raise ToolError('unexpected JSON object shape')
+    return value
+
+
+def array(value):
+    if not isinstance(value, list):
+        raise ToolError('unexpected JSON array shape')
+    return value
+
+
+def fields(record, names):
+    """Copy allowlisted scalars only. Never copy an arbitrary nested value."""
+    record = obj(record)
+    return {key: record[key] for key in names.split()
+            if key in record and type(record[key]) in (str, int, float, bool)}
+
+
+def strings(value):
+    return [item for item in array(value or []) if isinstance(item, str)]
+
+
+def safe_location(value):
+    if not isinstance(value, str) or not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ToolError('invalid secret finding location')
+    return value
+
+
+def safe_line(value):
+    if type(value) is not int or value < 0:
+        raise ToolError('invalid secret finding line number')
+    return value
+
+
+def safe_identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_. +/()-]{1,200}', value):
+        raise ToolError('invalid secret detector identifier')
+    return value
+
+
+def sanitize_gitleaks(data):
+    # Description, commit messages and fingerprints can contain source text.
+    findings = []
+    for finding in array(data if data is not None else []):
+        finding = obj(finding)
+        clean = {
+            'RuleID': safe_identifier(finding.get('RuleID')),
+            'File': safe_location(finding.get('File')),
+            'StartLine': safe_line(finding.get('StartLine')),
+        }
+        if 'EndLine' in finding:
+            clean['EndLine'] = safe_line(finding['EndLine'])
+        findings.append(clean)
+    return findings
+
+
+def sanitize_trufflehog(data):
+    data = obj(data)
+    # Keep the nested Filesystem shape expected by report.py. Reconstruct it
+    # field by field so extra source metadata and raw credentials cannot pass.
+    location = obj(obj(obj(data.get('SourceMetadata')).get('Data')).get('Filesystem'))
+    clean = {
+        'DetectorName': safe_identifier(data.get('DetectorName')),
+        'Verified': False,
+        'VerificationStatus': 'Not tested',
+        'SourceMetadata': {'Data': {'Filesystem': {
+            'file': safe_location(location.get('file')),
+            'line': safe_line(location.get('line')),
+        }}},
+    }
+    if type(data.get('DetectorType')) is int:
+        clean['DetectorType'] = data['DetectorType']
+    return clean
+
+
+def stream_trufflehog(command, path, timeout):
+    with atomic_output(path) as stream:
+        def consume(line):
+            if line.strip():
+                clean = sanitize_trufflehog(parse_json(line))
+                stream.write(json.dumps(clean, ensure_ascii=True, allow_nan=False) + '\n')
+        run(command, timeout, on_line=consume)
+
+
+def sanitize_trivy(data):
+    data = obj(data)
+    clean = fields(data, 'SchemaVersion ReportID CreatedAt ArtifactName ArtifactType')
+    clean['Results'] = []
+    for result in array(data.get('Results') or []):
+        r = fields(result, 'Target Class Type')
+        r['Vulnerabilities'] = []
+        for vulnerability in array(result.get('Vulnerabilities') or []):
+            v = fields(vulnerability, 'VulnerabilityID PkgName PkgPath InstalledVersion FixedVersion '
+                       'Status SeveritySource PrimaryURL Title Description Severity PublishedDate LastModifiedDate')
+            v['CweIDs'] = strings(vulnerability.get('CweIDs'))
+            v['References'] = strings(vulnerability.get('References'))
+            v['CVSS'] = {source: fields(scores, 'V2Score V2Vector V3Score V3Vector V40Score V40Vector')
+                         for source, scores in obj(vulnerability.get('CVSS') or {}).items()
+                         if re.fullmatch(r'[a-zA-Z0-9_.-]+', source)}
+            r['Vulnerabilities'].append(v)
+        r['Misconfigurations'] = [fields(m, 'Type ID Title Description Message Resolution Severity PrimaryURL Status')
+                                  for m in array(result.get('Misconfigurations') or [])]
+        clean['Results'].append(r)
+    return clean
+
+
+def grype_vulnerability(vulnerability):
+    v = fields(vulnerability, 'id namespace severity description dataSource')
+    v['urls'] = strings(vulnerability.get('urls'))
+    v['fix'] = fields(vulnerability.get('fix') or {}, 'state')
+    v['fix']['versions'] = strings((vulnerability.get('fix') or {}).get('versions'))
+    v['cvss'] = []
+    for score in array(vulnerability.get('cvss') or []):
+        c = fields(score, 'version vector source type')
+        c['metrics'] = fields(score.get('metrics') or {}, 'baseScore exploitabilityScore impactScore')
+        v['cvss'].append(c)
+    return v
+
+
+def sanitize_grype(data):
+    matches = []
+    for match in array(obj(data).get('matches')):
+        artifact = obj(match.get('artifact'))
+        a = fields(artifact, 'id name version type language purl')
+        a['locations'] = [fields(location, 'path accessPath') for location in array(artifact.get('locations') or [])]
+        matches.append({
+            'artifact': a,
+            'vulnerability': grype_vulnerability(obj(match.get('vulnerability'))),
+            'relatedVulnerabilities': [grype_vulnerability(v) for v in array(match.get('relatedVulnerabilities') or [])],
+        })
+    return {'matches': matches}
+
+
+def sbom_component(component):
+    c = fields(component, 'bom-ref type group name version scope cpe purl')
+    # Syft encodes package type, provenance, CPEs and locations as properties.
+    # Keep those used by Grype while dropping source text and arbitrary metadata.
+    c['properties'] = [fields(p, 'name value') for p in array(component.get('properties') or [])
+                       if re.fullmatch(r'syft:(?:package:(?:foundBy|language|type|metadataType)|cpe23|location:\d+:(?:path|accessPath))',
+                                       obj(p).get('name', ''))]
+    if component.get('components'):
+        c['components'] = [sbom_component(child) for child in array(component['components'])]
+    return c
+
+
+def sanitize_sbom(data):
+    data = obj(data)
+    clean = fields(data, 'bomFormat specVersion serialNumber version')
+    clean['components'] = [sbom_component(c) for c in array(data.get('components') or [])]
+    if not clean['components']:
+        raise ToolError('coverage failure: Syft SBOM contains zero components')
+    metadata = obj(data.get('metadata') or {})
+    if metadata.get('component'):
+        clean['metadata'] = {'component': sbom_component(metadata['component'])}
+    return clean
+
+
+def scan_json(command, timeout, path, sanitizer):
+    write_json(path, sanitizer(parse_json(run(command, timeout))))
+
+
+def record(tools, name, action):
+    print(f'{name}: running', flush=True)
+    started = time.monotonic()
+    status = 'success'
+    reason = ''
+    try:
+        action()
+    except ToolError as exc:
+        status, reason = exc.status, str(exc)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        status, reason = 'failed', 'output processing failed (payload suppressed)'
+    duration = round(time.monotonic() - started, 2)
+    tools[name] = {'status': status, 'duration_sec': duration}
+    print(f'{name}: {status} ({duration:.2f}s)' + (f' - {reason}' if reason else ''), flush=True)
+    return status == 'success'
+
+
+def db_label(stamp):
+    day = stamp[:10]
+    age = (datetime.now(timezone.utc).date() - datetime.strptime(day, '%Y-%m-%d').date()).days
+    if age > STALE_DAYS:
+        print(f'warning: vulnerability DB from {day} is {age} days old: run ./scan.sh --update', file=sys.stderr)
+    return f'DB {day}' + (f' เก่า {age} วัน' if age > STALE_DAYS else '')
+
+
+def remote_version(name):
+    if name == 'zap':
+        jars = sorted(Path(ZAP_BIN).parent.glob('zap-*.jar'))
+        if not jars:
+            raise ToolError('ZAP jar not found', 'unavailable')
+        return jars[-1].stem[4:]
+
+    def ver(*command):
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        found = re.search(r'version:?\s+v?([0-9][\w.]*)', re.sub(r'\x1b\[[0-9;]*m', '', done.stdout + done.stderr), re.I)
+        if not found:
+            raise ToolError('version not found', 'unavailable')
+        return found.group(1)
+
+    version = ver(BINARIES.get(name, name), '--version' if name in ('nmap', 'testssl') else '-version')
+    return version + (f" (templates {ver('nuclei', '-tv')})" if name == 'nuclei' else '')
+
+
+def version_info(name):
+    if name in REMOTE:
+        return remote_version(name)
+    commands = {
+        'trivy': ['trivy', 'version', '--format', 'json'],
+        'syft': ['syft', 'version', '-o', 'json'],
+        'grype': ['grype', 'version', '-o', 'json'],
+        'gitleaks': ['gitleaks', 'version'],
+        'trufflehog': ['trufflehog', '--no-update', '--version'],
+    }
+    raw = run(commands[name], 30)
+    if name in ('trivy', 'syft', 'grype'):
+        info = obj(parse_json(raw))
+        version = safe_identifier(info.get('Version' if name == 'trivy' else 'version'))
+    else:
+        version = safe_identifier(raw.decode().strip().split()[-1])
+        info = {}
+    if name == 'trivy':
+        db = info.get('VulnerabilityDB') or {}
+        default_cache = (Path.home() / 'Library/Caches' if sys.platform == 'darwin'
+                         else Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')))
+        cache = Path(os.environ.get('TRIVY_CACHE_DIR', default_cache / 'trivy'))
+        if not db.get('UpdatedAt') or not (cache / 'db/trivy.db').is_file():
+            raise ToolError('vulnerability DB missing', 'unavailable')
+        version += f" ({db_label(db['UpdatedAt'])})"
+    elif name == 'grype':
+        db = obj(parse_json(run(['grype', 'db', 'status', '-o', 'json'], 30)))
+        if not db.get('valid') or not db.get('built') or not Path(db.get('path', '')).is_file():
+            raise ToolError('vulnerability DB missing or invalid', 'unavailable')
+        version += f" ({db_label(db['built'])})"
+    return version
+
+
+def preflight(names):
+    versions, unavailable = {}, {}
+    for name in names:
+        if shutil.which(BINARIES.get(name, name)) is None:
+            unavailable[name] = 'binary missing'
+        else:
+            try:
+                versions[name] = version_info(name)
+            except (ToolError, OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+                unavailable[name] = 'version or required DB unavailable'
+        print(f'{name}: {versions.get(name, unavailable.get(name))}', flush=True)
+    if 'grype' in versions and 'syft' in versions:
+        versions['grype'] = versions['grype'][:-1] + f", SBOM by syft {versions['syft']})"
+    return versions, unavailable
+
+
+def check_report():
+    if not (HERE / 'report.py').is_file() or not os.access(REPORT_PYTHON, os.X_OK):
+        raise UsageError('report.py and .venv/bin/python are required')
+    try:
+        run([REPORT_PYTHON, '-c', 'import openpyxl'], 30)
+    except ToolError:
+        raise UsageError('report Python cannot import openpyxl') from None
+
+
+def prepare_output(path):
+    # Refuse a symlink or any existing contents (including hidden files).
+    if path.is_symlink():
+        raise UsageError('output directory must not be a symlink')
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.is_dir() or any(path.iterdir()):
+        raise UsageError('output directory must be empty')
+    path.chmod(0o700)
+    return path.resolve()
+
+
+def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=()):
+    check_report()
+    started = datetime.now().strftime('%Y-%m-%d %H:%M')
+    needed = [name for name in SCANNERS if name in selected or
+              (name == 'syft' and 'grype' in selected) or
+              (name in ('gitleaks', 'trufflehog') and 'secrets' in selected)]
+    needed += [name for name in REMOTE if
+               (name == 'httpx' and selected & {'web', 'tls'}) or
+               (name in ('naabu', 'nmap') and 'network' in selected) or
+               (name in ('katana', 'zap') and 'web' in selected) or
+               (name == 'nuclei' and selected & {'web', 'network'}) or
+               (name == 'testssl' and 'tls' in selected)]
+    versions, unavailable = preflight(needed)
+    out = prepare_output(out)
+    print(f'Output: {out}', flush=True)
+    tools = {name: {'status': 'skipped', 'duration_sec': 0} for name in (*SCANNERS, *(REMOTE if targets else ()))}
+    partial = False
+
+    def stage(name, action):
+        if name in unavailable:
+            tools[name] = {'status': 'unavailable', 'duration_sec': 0}
+            print(f'{name}: unavailable - {unavailable[name]}', flush=True)
+            return False
+        return record(tools, name, action)
+
+    if 'trivy' in selected:
+        def trivy():
+            # fs reads lock files (package-lock, pnpm-lock, pom.xml...): a normal repo without node_modules.
+            # rootfs reads what is installed (node_modules, jars): a built app or release with no lock file.
+            # Running both and merging costs seconds; report.py dedupes the overlap.
+            common = ['--format', 'json', '--parallel', '2', '--timeout', '15m', '--offline-scan', '--skip-db-update',
+                      '--skip-java-db-update', '--skip-check-update', '--skip-version-check', '--disable-telemetry',
+                      '--quiet', code]
+            merged = sanitize_trivy(parse_json(run(['trivy', 'fs', '--scanners', 'vuln,misconfig', *common], 900)))
+            # rootfs reads jars and dies on the first one when the Java DB was never downloaded: leave jars to
+            # grype (syft reads their pom.properties without that DB) until --update fetches it
+            skip = [] if JAVA_DB.exists() else [a for g in ('jar', 'war', 'ear') for a in ('--skip-files', f'**/*.{g}')]
+            if skip:
+                print('warning: no Trivy Java DB, jars are checked by grype only: run ./scan.sh --update', file=sys.stderr)
+            merged['Results'] += sanitize_trivy(parse_json(run(['trivy', 'rootfs', '--scanners', 'vuln', *skip, *common], 900)))['Results']
+            write_json(out / 'trivy.json', merged)
+        partial |= not stage('trivy', trivy)
+
+    if 'grype' in selected:
+        with tempfile.TemporaryDirectory(prefix='va-scan-') as temp:
+            sbom = Path(temp) / 'sbom.cdx.json'
+            syft_ok = stage('syft', lambda: scan_json([
+                'syft', 'scan', f'dir:{code}', '--select-catalogers', '+javascript-package-cataloger',
+                '--parallelism', '2', '--quiet', '-o', 'cyclonedx-json',
+            ], 600, sbom, sanitize_sbom))
+            if syft_ok:
+                partial |= not stage('grype', lambda: scan_json([
+                    'grype', f'sbom:{sbom}', '--quiet', '-o', 'json',
+                ], 900, out / 'grype.json', sanitize_grype))
+            else:
+                tools['grype'] = {'status': 'failed', 'duration_sec': 0}
+                print('grype: failed - coverage failure: no usable Syft SBOM', flush=True)
+                partial = True
+
+    if 'secrets' in selected:
+        partial |= not stage('gitleaks', lambda: scan_json([
+            'gitleaks', 'dir', code, '--no-banner', '--redact=100', '--report-format', 'json',
+            '--report-path', '-', '--exit-code', '0', '--timeout', '600', '--log-level', 'error',
+        ], 600, out / 'gitleaks.json', sanitize_gitleaks))
+        partial |= not stage('trufflehog', lambda: stream_trufflehog([
+            'trufflehog', 'filesystem', code, '--json', '--no-verification', '--no-update',
+            '--concurrency=2', '--fail-on-scan-errors',
+        ], out / 'trufflehog.jsonl', 900))
+
+    coverage = {}
+    if targets:
+        work = Path(tempfile.mkdtemp(prefix='va-web-'))
+        try:
+            partial |= not web_and_network(targets, out, work, selected, active, stage, coverage, openapi, headers)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    meta = {
+        'targets': targets, 'auth_ref': auth_ref, 'active': active, 'coverage': coverage,
+        'openapi': openapi, 'authenticated': bool(headers),  # header names/values are deliberately not recorded
+        'code_path': str(code) if code else None, 'started': started,
+        'finished': datetime.now().strftime('%Y-%m-%d %H:%M'),
+        'versions': versions, 'tools': tools,
+    }
+    write_json(out / 'meta.json', meta)
+
+    def report():
+        run([REPORT_PYTHON, HERE / 'report.py', out], 300)
+        if not (out / 'report.xlsx').is_file():
+            raise ToolError('report.xlsx missing')
+
+    partial |= not record(tools, 'report', report)
+    write_json(out / 'meta.json', meta)
+    if tools['report']['status'] == 'success':
+        print(f"Report: {out / 'report.xlsx'}", flush=True)
+    return 2 if partial else 0
+
+
+def split(target):
+    return urlsplit(target if '://' in target else '//' + target)
+
+
+def parse_targets(items):
+    targets = []
+    for item in items:
+        item = item.strip()
+        if item and not item.startswith('#'):
+            if not TARGET_RE.fullmatch(item):
+                raise UsageError(f'invalid target: {item[:80]}')
+            targets.append(item)
+    return targets
+
+
+def js_endpoints(urls):
+    """Paths quoted in the app's own JS bundles: SPA/API routes a link crawler never clicks to."""
+    # limit: regex heuristic, misses paths built at runtime; an OpenAPI import is the upgrade
+    found = set()
+    for url in sorted(u for u in urls if re.search(r'\.m?js(?:\?|$)', u))[:50]:
+        origin = '{0.scheme}://{0.netloc}'.format(urlsplit(url))
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'va-scan'}), timeout=15) as r:
+                body = r.read(5_000_000).decode('utf-8', 'ignore')
+        except (OSError, ValueError):
+            continue
+        for path in JS_PATH.findall(body):
+            path = re.sub(r'\$\{[^}]*\}', 'test', path).rstrip('/.')
+            if len(path) > 1 and not path.startswith('//') and not STATIC.search(path):
+                found.add(origin + path)
+    return found
+
+
+def run_tolerant(command, timeout, output, env=None):
+    """ZAP and testssl may exit non-zero after a scan that did finish: trust the output file, not the code."""
+    try:
+        run(command, timeout, env=env)
+    except ToolError as exc:
+        if exc.status == 'timeout' or not Path(output).is_file():
+            raise
+
+
+def jsonl_into(items):
+    return lambda line: line.strip() and items.append(json.loads(line))
+
+
+def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=()):
+    """Authorized remote checks. Without --active nothing sends attack payloads."""
+    ok = True
+    # Header values (tokens) go on the command line of httpx/katana/nuclei and in ZAP's environment;
+    # they are never written to the output directory, meta.json or the report.
+    h = [arg for header in headers for arg in ('-H', header)]
+    (work / 'targets.txt').write_text('\n'.join(targets) + '\n')
+    live, hostports, crawled, endpoints = [], [], set(), []
+
+    if selected & {'web', 'tls'}:
+        probes = []
+
+        def httpx():
+            run(['httpx', '-l', work / 'targets.txt', '-j', '-silent', '-nc', '-duc', '-fr',
+                 '-rl', '20', '-t', '10', '-timeout', '10', '-retries', '1', *h], 600, on_line=jsonl_into(probes))
+            write_json(out / 'httpx.json', [dict(fields(p, 'url final_url host port scheme status_code title webserver'),
+                                                 tech=strings(p.get('tech'))) for p in probes])
+        ok = stage('httpx', httpx) and ok
+        live = sorted({p['url'] for p in probes if isinstance(p.get('url'), str)})
+        coverage['live_web'] = len(live)
+
+    if 'network' in selected:
+        found, hosts = [], sorted({split(t).hostname for t in targets})
+        (work / 'hosts.txt').write_text('\n'.join(hosts) + '\n')
+        ok = stage('naabu', lambda: run(['naabu', '-list', work / 'hosts.txt', '-top-ports', '100', '-rate', '300',
+                                         '-c', '25', '-j', '-silent', '-duc'], 1200, on_line=jsonl_into(found))) and ok
+        ports = {(p.get('host') or p.get('ip'), int(p['port'])) for p in found if p.get('port')}
+        ports |= {(split(t).hostname, split(t).port) for t in targets if split(t).port}
+        if ports:
+            def nmap():
+                xml = run(['nmap', '-sV', '-Pn', '-T3', '--version-light', '-p',
+                           ','.join(sorted({str(p) for _, p in ports}, key=int)), '-oX', '-',
+                           *sorted({h for h, _ in ports})], 1800)
+                with atomic_output(out / 'nmap.xml') as stream:
+                    stream.write(xml.decode('utf-8', 'replace'))
+            ok = stage('nmap', nmap) and ok
+        hostports = sorted(f'{h}:{p}' for h, p in ports)
+        coverage['open_ports'] = len(hostports)
+
+    if 'web' in selected and live:
+        (work / 'live.txt').write_text('\n'.join(live) + '\n')
+        ok = stage('katana', lambda: run(['katana', '-list', work / 'live.txt', '-jc', '-d', '3', '-ct', '120s',
+                                          '-rl', '30', '-c', '5', '-timeout', '10', '-silent', '-duc', *h], 300,
+                                         on_line=lambda line: line.strip() and crawled.add(line.decode().strip()))) and ok
+        endpoints = sorted(crawled | js_endpoints(crawled | set(live)))
+        (out / 'endpoints.txt').write_text('\n'.join(endpoints) + '\n')
+        coverage.update(urls_crawled=len(crawled), endpoints=len(endpoints))
+
+    if (selected & {'web', 'network'}) and (live or hostports):
+        def nuclei():
+            findings = []
+            base = ['nuclei', '-jsonl', '-or', '-ni', '-duc', '-silent', '-rl', '50', '-c', '10', '-bs', '10',
+                    '-timeout', '10', '-retries', '1', *h]  # -ni: no OAST callbacks to third-party servers
+            (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | set(hostports))) + '\n')
+            run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
+            params = [e for e in endpoints if '?' in e]
+            if active and params:
+                (work / 'dast.txt').write_text('\n'.join(params) + '\n')
+                run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
+            with atomic_output(out / 'nuclei.jsonl') as stream:
+                stream.writelines(json.dumps(f) + '\n' for f in findings)
+        ok = stage('nuclei', nuclei) and ok
+
+    if 'web' in selected and live:
+        def zap():
+            jobs = [{'type': 'spider', 'parameters': {'maxDuration': 3}}]
+            if endpoints:
+                jobs.append({'type': 'import', 'parameters': {'type': 'url', 'fileName': str(out / 'endpoints.txt')}})
+            if openapi:  # NestJS /api-json, Spring /v3/api-docs ...: every documented operation, not just links
+                spec = {'apiFile': str(Path(openapi).resolve())} if Path(openapi).is_file() else {'apiUrl': openapi}
+                jobs.append({'type': 'openapi', 'parameters': dict(spec, targetUrl=live[0])})
+            jobs.append({'type': 'passiveScan-wait', 'parameters': {'maxDuration': 5}})
+            if active:
+                jobs.append({'type': 'activeScan', 'parameters': {'maxScanDurationInMins': 30, 'maxRuleDurationInMins': 3}})
+            jobs.append({'type': 'report', 'parameters': {'template': 'traditional-json', 'reportDir': str(out),
+                                                          'reportFile': 'zap'}})
+            plan = {'env': {'contexts': [{'name': 'target', 'urls': live,
+                                          'includePaths': [re.escape(u) + '.*' for u in live]}],
+                            'parameters': {'failOnError': False, 'progressToStdout': False}}, 'jobs': jobs}
+            (work / 'zap.yaml').write_text(json.dumps(plan))  # JSON is valid YAML for the Automation Framework
+            if (ZAP_CACHE / 'plugin').is_dir():  # newer rules from --update; bundled add-ons are the fallback
+                shutil.copytree(ZAP_CACHE / 'plugin', work / 'zaphome' / 'plugin', dirs_exist_ok=True)
+            env = None
+            if headers:  # ZAP takes one auth header from its environment, sent only to the first target site
+                name, _, value = headers[0].partition(':')
+                env = dict(os.environ, ZAP_AUTH_HEADER=name.strip(), ZAP_AUTH_HEADER_VALUE=value.strip(),
+                           ZAP_AUTH_HEADER_SITE=split(live[0]).hostname)  # host only: ZAP ignores a value with a port
+            run_tolerant([ZAP_BIN, '-cmd', '-Xmx1536m', '-dir', work / 'zaphome', '-autorun', work / 'zap.yaml'],
+                         2700, out / 'zap.json', env=env)
+        ok = stage('zap', zap) and ok
+
+    tls = sorted({f'{split(u).hostname}:{split(u).port or 443}' for u in live if u.startswith('https://')} |
+                 {hp for hp in hostports if hp.endswith(':443')})
+    if 'tls' in selected and tls:
+        def testssl():
+            merged = []
+            for i, hp in enumerate(tls):
+                report = work / f'tls{i}.json'
+                run_tolerant(['testssl.sh', '--quiet', '--warnings', 'off', '--color', '0', '--connect-timeout', '10',
+                              '--openssl-timeout', '10', '--jsonfile', report, hp], 900, report)
+                merged += array(parse_json(report.read_text()))
+            write_json(out / 'testssl.json', merged)
+        ok = stage('testssl', testssl) and ok
+    return ok
+
+
+def self_test():
+    canary = 'SYNTHETIC_SECRET_CANARY_382a901e'
+    leak = {'RuleID': 'test-rule', 'File': 'app.js', 'StartLine': 3,
+            'Secret': canary, 'Match': canary, 'ExtraData': {'nested': [canary]},
+            'Description': canary, 'Fingerprint': canary}
+    hog = {'DetectorName': 'Test', 'DetectorType': 1, 'Verified': True,
+           'Raw': canary, 'RawV2': canary, 'ExtraData': {'nested': [canary]},
+           'SecretParts': [canary], 'SourceMetadata': {'Data': {'Filesystem': {
+               'file': 'app.js', 'line': 3, 'Secret': canary,
+           }, 'Other': {'Raw': canary}}}}
+
+    def emitting(payload):
+        return [sys.executable, '-c', f'import sys; sys.stdout.write({payload!r})']
+
+    with tempfile.TemporaryDirectory(prefix='va-self-test-') as temp:
+        root = Path(temp)
+        scan_json(emitting(json.dumps([leak])), 10, root / 'gitleaks.json', sanitize_gitleaks)
+        stream_trufflehog(emitting(json.dumps(hog) + '\n'), root / 'trufflehog.jsonl', 10)
+        assert json.loads((root / 'gitleaks.json').read_text()) == [
+            {'RuleID': 'test-rule', 'File': 'app.js', 'StartLine': 3}]
+        assert json.loads((root / 'trufflehog.jsonl').read_text()) == {
+            'DetectorName': 'Test', 'DetectorType': 1, 'Verified': False,
+            'VerificationStatus': 'Not tested',
+            'SourceMetadata': {'Data': {'Filesystem': {'file': 'app.js', 'line': 3}}},
+        }
+        for payload in (canary, '{"Raw": "' + canary, json.dumps(dict(hog, DetectorName={'Raw': canary}))):
+            for name, action in (
+                ('bad.json', lambda p: scan_json(emitting(payload), 10, p, sanitize_gitleaks)),
+                ('bad.jsonl', lambda p: stream_trufflehog(emitting(json.dumps(hog) + '\n' + payload), p, 10)),
+            ):
+                path = root / name
+                try:
+                    action(path)
+                except ToolError:
+                    assert not path.exists()
+                else:
+                    raise AssertionError('invalid secret output accepted')
+        assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
+        print('self-test: secret canary (plain, nested, malformed JSON) passed', flush=True)
+
+        # A child ignoring TERM forces escalation to KILL even after its parent
+        # exits. A pipe reports the child's PID without creating a raw log.
+        child_pid = []
+        sleeper = '''import signal, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
+print(child.pid, flush=True)
+time.sleep(120)
+'''
+        tools = {}
+        record(tools, 'watchdog', lambda: run([sys.executable, '-c', sleeper], 1,
+                                              on_line=lambda line: child_pid.append(int(line))))
+        assert tools['watchdog']['status'] == 'timeout' and len(child_pid) == 1
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.kill(child_pid[0], 0)
+            except ProcessLookupError:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError('watchdog child process survived')
+            time.sleep(0.1)
+        write_json(root / 'meta.json', {'tools': tools})
+        assert json.loads((root / 'meta.json').read_text())['tools']['watchdog']['status'] == 'timeout'
+        print('self-test: watchdog killed child process group and recorded timeout', flush=True)
+    return 0
+
+
+def main():
+    parser = Parser(prog='scan.sh', description='Vulnerability assessment: dependencies, secrets, config, web, network and TLS',
+                    allow_abbrev=False)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--check', action='store_true', help='check binaries, versions and local databases')
+    modes.add_argument('--update', action='store_true', help='refresh vulnerability databases (network required)')
+    modes.add_argument('--self-test', action='store_true', help='test secret sanitization and watchdog')
+    parser.add_argument('--code', type=Path, help='local source directory')
+    parser.add_argument('--out', type=Path, help='empty output directory (default out/<UTC timestamp>)')
+    parser.add_argument('--only', help='comma-separated subset of trivy,grype,secrets,network,web,tls')
+    parser.add_argument('--target', action='append', default=[], help='URL or host in authorized scope (repeatable)')
+    parser.add_argument('--scope', type=Path, help='file with one target per line (# comments allowed)')
+    parser.add_argument('--auth-ref', help='written authorization reference; required for any target')
+    parser.add_argument('--active', action='store_true', help='also send attack payloads: ZAP active scan, nuclei DAST')
+    parser.add_argument('--openapi', help='OpenAPI/Swagger spec (URL or file) for ZAP to import every API operation')
+    parser.add_argument('--header', action='append', default=[],
+                        help='"Name: value" sent with web requests, e.g. an Authorization bearer token (repeatable)')
+    args = parser.parse_args(sys.argv[2:])
+    if args.check or args.update or args.self_test:
+        if args.code is not None or args.out is not None or args.only is not None:
+            raise UsageError('--check, --update and --self-test are standalone modes')
+        if args.self_test:
+            return self_test()
+        if args.check:
+            check_report()
+            _, unavailable = preflight((*SCANNERS, *REMOTE))
+            print('report: .venv/bin/python + openpyxl available', flush=True)
+            return 1 if unavailable else 0
+        if not all(shutil.which(name) for name in ('trivy', 'grype')):
+            raise UsageError('--update requires trivy and grype')
+        tools = {}
+        trivy_ok = record(tools, 'trivy DB update', lambda: run([
+            'trivy', 'image', '--download-db-only', '--skip-version-check', '--disable-telemetry', '--quiet',
+        ], 900)) and record(tools, 'trivy Java DB update', lambda: run([
+            'trivy', 'image', '--download-java-db-only', '--skip-version-check', '--disable-telemetry', '--quiet',
+        ], 3600))  # about 1 GB on first download
+        grype_ok = record(tools, 'grype DB update', lambda: run(['grype', 'db', 'update'], 900))
+        # Scans run with -duc / a throwaway ZAP home, so new CVE templates and rules arrive only through here.
+        nuclei_ok = record(tools, 'nuclei templates update', lambda: run(['nuclei', '-ut', '-duc', '-silent'], 900))
+        zap_ok = record(tools, 'ZAP add-ons update', lambda: run([ZAP_BIN, '-cmd', '-dir', ZAP_CACHE, '-addonupdate'], 900))
+        return 0 if trivy_ok and grype_ok and nuclei_ok and zap_ok else 2
+
+    targets = parse_targets(args.target + (args.scope.read_text().splitlines() if args.scope else []))
+    if args.code is None and not targets:
+        raise UsageError('give --code DIR and/or --target/--scope')
+    if args.code is not None and not args.code.is_dir():
+        raise UsageError('--code must identify an existing local directory')
+    if targets and not (args.auth_ref or '').strip():
+        raise UsageError('--auth-ref is required: scan only targets you have written permission to test')
+    if args.active and not targets:
+        raise UsageError('--active needs --target or --scope')
+    if (args.openapi or args.header) and not targets:
+        raise UsageError('--openapi and --header need --target or --scope')
+    if any(not re.fullmatch(r'[A-Za-z0-9-]+:\s*\S.*', h) for h in args.header):
+        raise UsageError('--header expects "Name: value"')
+    default = (LOCAL_STAGES if args.code else set()) | (REMOTE_STAGES if targets else set())
+    selected = default if args.only is None else set(args.only.split(','))
+    if not selected or not selected <= LOCAL_STAGES | REMOTE_STAGES:
+        raise UsageError('--only expects trivy,grype,secrets,network,web,tls (comma-separated)')
+    if selected & LOCAL_STAGES and args.code is None or selected & REMOTE_STAGES and not targets:
+        raise UsageError('--only selects a stage whose input (--code or targets) is missing')
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    out = args.out if args.out is not None else HERE / 'out' / stamp
+    return scan(args.code.resolve() if args.code else None, out.absolute(), selected, targets,
+                (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header))
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGTERM, interrupted)
+try:
+    sys.exit(main())
+except UsageError as exc:
+    print(f'error: {exc}', file=sys.stderr)
+    sys.exit(1)
+except (OSError, ValueError, ToolError, AssertionError, KeyboardInterrupt):
+    print('error: operation failed or interrupted (payload suppressed)', file=sys.stderr)
+    sys.exit(1)
+PY

@@ -1,0 +1,13 @@
+# Scanners used by scan.sh: brew bundle
+brew "trivy"
+brew "syft"
+brew "grype"
+brew "gitleaks"
+brew "trufflehog"
+brew "httpx"
+brew "naabu"
+brew "nmap"
+brew "katana"
+brew "nuclei"
+brew "testssl"
+cask "zap"
