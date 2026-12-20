@@ -43,7 +43,7 @@ STALE_DAYS = 3
 JAVA_DB = Path(os.environ.get('TRIVY_CACHE_DIR') or Path.home() / (
     'Library/Caches' if sys.platform == 'darwin' else '.cache') / 'trivy') / 'java-db' / 'metadata.json'
 LOCAL_STAGES, REMOTE_STAGES = {'trivy', 'grype', 'secrets', 'sast'}, {'network', 'web', 'tls'}
-# Rule packs: VAScope's own (rules/, MIT) wherever one exists for a language, else the third-party pack below.
+# Rule packs: VAScope's own (rules/, MIT) cover their declared CWEs and the third-party pack fills the gaps.
 # opengrep-rules is LGPL-2.1 plus the Commons Clause (no selling): see README before paid use.
 VASCOPE_RULES = HERE / 'rules'
 SAST_RULES = Path(os.environ.get('VASCOPE_SAST_RULES') or HERE / 'cache' / 'opengrep-rules')
@@ -223,26 +223,36 @@ def safe_identifier(value):
 
 
 def sast_configs():
-    packs = [VASCOPE_RULES / lang if (VASCOPE_RULES / lang).is_dir() else SAST_RULES / lang for lang in SAST_LANGS]
-    return [p for p in packs if p.is_dir()]
+    return [p for lang in SAST_LANGS for p in (VASCOPE_RULES / lang, SAST_RULES / lang) if p.is_dir()]
 
 
-def sanitize_semgrep(data):
+def sanitize_semgrep(data, rules=VASCOPE_RULES):
     """Allowlist. 'lines', 'metavars', fingerprints and dataflow traces carry source code, and 'message' can
     interpolate matched code (a hard-coded password, say): only the rule id and its static metadata are kept."""
+    covered = {}
+    for lang, extensions in {'java': ('.java',)}.items():
+        covered[extensions] = {cwe for p in (rules / lang).glob('*.yaml')
+                               for cwe in re.findall(r'CWE-(\d+)', p.read_text(encoding='utf-8'))}
     results = []
     for r in array(obj(data).get('results')):
         r, extra = obj(r), obj(obj(r).get('extra'))
         md = obj(extra.get('metadata'))
-        cwe = md.get('cwe') if isinstance(md.get('cwe'), list) else [md.get('cwe')]
-        results.append({
+        cwe = strings(md.get('cwe') if isinstance(md.get('cwe'), list) else [md.get('cwe')])
+        clean = {
             'check_id': safe_identifier(r.get('check_id')), 'path': safe_location(r.get('path')),
             'line': safe_line(obj(r.get('start')).get('line')),
             'severity': extra.get('severity') if extra.get('severity') in ('ERROR', 'WARNING', 'INFO') else 'INFO',
-            'cwe': strings(cwe)[:5],
+            'cwe': cwe[:5],
             'confidence': md.get('confidence') if isinstance(md.get('confidence'), str) else None,
             'references': strings(md.get('references'))[:5],
-        })
+        }
+        # The engine can prefix the declared rule id with its config path.
+        rule = clean['check_id']
+        if not rule.startswith('vascope-') and not rule.rsplit('.', 1)[-1].startswith('vascope-'):
+            numbers = set(re.findall(r'CWE-(\d+)', ' '.join(cwe)))
+            if any(clean['path'].endswith(exts) and numbers & cwes for exts, cwes in covered.items()):
+                continue
+        results.append(clean)
     return {'engine': SAST_ENGINE, 'results': results}
 
 
@@ -938,12 +948,29 @@ def self_test():
         assert {'nginx/1.25', 'Apache/2.4.62 (Unix)'} == {mask_extracted('nginx/1.25'),
                                                          mask_extracted('Apache/2.4.62 (Unix)')}
         assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
+        rules = root / 'rules'
+        (rules / 'java').mkdir(parents=True)
+        (rules / 'java' / 'xss.yaml').write_text("rules:\n  - metadata:\n      cwe:\n        - 'CWE-79: XSS'\n",
+                                               encoding='utf-8')
         sast = sanitize_semgrep({'results': [{
             'check_id': 'js.hardcoded-secret', 'path': 'a.js', 'start': {'line': 3}, 'extra': {
                 'message': f'secret `{canary}`', 'lines': canary, 'metavars': {'$X': {'abstract_content': canary}},
-                'severity': 'ERROR', 'metadata': {'cwe': ['CWE-798: Hard-coded Credentials']}}}]})
+                'severity': 'ERROR', 'metadata': {'cwe': ['CWE-798: Hard-coded Credentials']}}}]}, rules)
         assert canary not in json.dumps(sast) and sast['results'][0]['line'] == 3, sast
         print('self-test: secret canary (plain, nested, malformed JSON, nuclei, semgrep) passed', flush=True)
+        sast = sanitize_semgrep({'results': [
+            {'check_id': rule, 'path': path, 'start': {'line': 1}, 'extra': {'metadata': {'cwe': cwe}}}
+            for rule, path, cwe in (
+                ('java.xss', 'a.java', ['CWE-611', 'CWE-79']),
+                ('java.xxe', 'a.java', 'CWE-611'),
+                ('js.xss', 'a.js', ['CWE-79']),
+                ('vascope-java-xss', 'a.java', ['CWE-79']),
+                ('rules.java.vascope-java-xss', 'a.java', ['CWE-79']),
+            )
+        ]}, rules)
+        assert [r['check_id'] for r in sast['results']] == [
+            'java.xxe', 'js.xss', 'vascope-java-xss', 'rules.java.vascope-java-xss'], sast
+        print('self-test: SAST drops covered third-party Java CWEs and keeps XXE, JavaScript and VAScope findings', flush=True)
         allowed = {origin('https://app.test')}
         assert origin('https://app.test:443/api?q=1') in allowed and origin('http://app.test/x') not in allowed
         assert origin('https://cdn.other.test/app.js') not in allowed and origin('https://app.test:8443/') not in allowed

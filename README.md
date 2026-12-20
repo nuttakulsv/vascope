@@ -184,9 +184,9 @@ because Semgrep CE analyses one function at a time.
 
 **Rules.** VAScope ships its own taint rules for Java in [`rules/java`](rules/java) (MIT, like the rest of
 VAScope). They cover SQL, OS command, LDAP and XPath injection, XSS, path traversal, trust boundary, cookies,
-and weak crypto, hash and random. For other languages, pick a rule pack and put it in
-`cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. Where VAScope has its own pack for a language,
-that pack is used instead.
+and weak crypto, hash and random. For additional checks, put a third-party rule pack in
+`cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. For Java, VAScope's rules handle the CWEs
+they cover, and the third-party pack still runs for the rest (XXE, deserialization, SSRF and so on).
 
 | Rule pack | License | Use it for |
 |---|---|---|

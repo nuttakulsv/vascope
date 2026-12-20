@@ -56,6 +56,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Network | naabu + Nmap | Nuclei |
 | TLS | testssl.sh | – |
 
+ใส่ชุด rule เพิ่มเติมไว้ที่ `cache/opengrep-rules` หรือกำหนด path ผ่าน `VASCOPE_SAST_RULES`
+สำหรับ Java จะใช้ rule ของ VAScope ตรวจ CWE ที่ครอบคลุมอยู่แล้ว และยังใช้ชุด rule ภายนอกตรวจ CWE อื่นๆ (เช่น XXE, deserialization, SSRF)
+
 ส่วนที่ยังไม่ได้ต่อเข้า เช่น Greenbone, DefectDojo, Dependency-Track และ Lynis อยู่ใน roadmap ตามตารางด้านล่าง
 
 ผลวัดความแม่นเทียบกับเครื่องมือเสียเงิน พร้อมสคริปต์ให้ทำซ้ำได้ อยู่ใน [BENCHMARK.md](BENCHMARK.md) สรุป:
