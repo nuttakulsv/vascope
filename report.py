@@ -4,8 +4,9 @@
     .venv/bin/python report.py <out_dir>
     .venv/bin/python report.py --selftest
 
-อ่านไฟล์ที่มีอยู่ใน out_dir: trivy.json grype.json nuclei.jsonl zap.json gitleaks.json
-trufflehog.jsonl testssl.json และ meta.json (targets, code_path, started, finished, versions)
+อ่านไฟล์ที่มีอยู่ใน out_dir ได้แก่ trivy.json, grype.json, nuclei.jsonl, zap.json, gitleaks.json,
+trufflehog.jsonl, testssl.json, nmap.xml, semgrep.json และ meta.json (targets, code_path, started, finished, versions)
+โดย semgrep.json อาจเป็นผลจาก opengrep หรือ Semgrep CE
 """
 import gzip, html, json, os, re, sys, tempfile, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET

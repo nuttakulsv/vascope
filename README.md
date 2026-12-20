@@ -1,6 +1,6 @@
 # VAScope
 
-**Open-source vulnerability assessment that cross-checks every finding with a second scanner and hands you an audit-ready Excel report.**
+**Open-source vulnerability assessment that combines scanners, cross-checks their findings where possible and produces an audit-ready Excel report.**
 
 [![CI](https://github.com/nuttakulsv/vascope/actions/workflows/ci.yml/badge.svg)](https://github.com/nuttakulsv/vascope/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -9,27 +9,27 @@
 
 [ภาษาไทย](README.th.md)
 
-Commercial VA suites are expensive, and a single scanner, however good, misses things and reports things that are not there. VAScope does not write yet another scanning engine. It runs the best maintained open-source scanners **in pairs**, merges their output into one list, marks what two tools agree on, ranks it by real-world exploit data, and writes a report a client or auditor can read.
+Commercial VA suites are expensive, and a single scanner, however good, misses things and reports things that are not there. VAScope combines maintained open-source scanners, cross-checks findings in categories with complementary scanners, merges their output into one list, ranks it by real-world exploit data, and writes a report a client or auditor can read.
 
 ![VAScope pipeline](docs/pipeline.svg)
 
 ## Highlights
 
-- **Two tools per category.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP ⇄ Nuclei for web and APIs. A finding seen by both is marked *confirmed*; a finding seen by one is marked *needs review*, so reviewers know where to spend their time.
+- **Cross-checked findings.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP ⇄ Nuclei for web and APIs. Confidence is *high* when two or more tools agree or ZAP's confidence is Medium or higher. Other findings are marked *needs review*. Review status starts as unconfirmed and is set by the reviewer.
 - **Measured, not claimed.** Detection rates on OWASP Benchmark and OWASP Juice Shop are published with the scripts that produce them, next to the published numbers for commercial tools: see [BENCHMARK.md](BENCHMARK.md). Tools that did not improve the measured result were left out.
-- **Ranked by what attackers actually use.** Every CVE gets its CVSS score, its [EPSS](https://www.first.org/epss/) exploit probability and a [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) flag. CISA KEV entries sort to the top, followed by severity, then EPSS.
+- **Ranked by what attackers actually use.** VAScope includes CVSS and [EPSS](https://www.first.org/epss/) scores when available and flags CVEs in the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog. Missing scores stay blank. CISA KEV entries sort to the top, followed by severity, then EPSS.
 - **Single-page apps and APIs are covered too.** Routes are pulled out of JavaScript bundles, including template literals, and fed to ZAP. An OpenAPI or Swagger spec (`--openapi`) gives ZAP every documented operation, and `--header` scans behind a login.
 - **Safe by default.**
   - No attack payloads unless you pass `--active`.
   - Remote scans refuse to start without an authorization reference, and that reference is printed in the report.
   - Crawled and JS-extracted URLs are cut down to the authorized origins before anything active or authenticated touches them.
   - Nuclei runs without out-of-band callbacks to third-party servers.
-- **Secrets stay secret.** Scanner output is copied through an allowlist, so raw keys, passwords and tokens never reach the output folder or the report. A self-test proves this with a canary.
+- **Secret filtering.** VAScope removes raw secret values from Gitleaks and TruffleHog findings, drops matched SAST source text and masks selected Nuclei evidence. A canary self-test checks these filters. Treat scan artifacts as sensitive.
 - **Client data stays local.** The EPSS and KEV feeds are downloaded whole and cached, so your client's CVE list is never sent to anyone.
 - **Reproducible.** The report records every tool's version, its vulnerability database date, a staleness warning, the run status of each stage and the scan window.
 - **Hard to break.**
   - Every tool runs under a watchdog with its own process group and deadline.
-  - Outputs are written atomically.
+  - Sanitized scanner JSON and metadata are written through temporary files and atomically replaced.
   - If one tool fails, the run continues and the report records the failure.
   - Spreadsheet cells are protected against formula injection.
 
@@ -41,9 +41,11 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 | Leaked secrets | Gitleaks | TruffleHog | rule, file and line, never the secret itself |
 | Infrastructure as code (Dockerfile, Kubernetes, Terraform) | Trivy | – | misconfiguration ID, file, fix |
 | Your own source code (SAST) | opengrep with intra-file taint analysis and VAScope's own Java rules; Semgrep CE as fallback (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
-| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; DAST on crawled URLs and on every OpenAPI operation with `--active`) | CWE, URL, parameter, evidence |
+| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; with `--active`, DAST on discovered URLs with query strings and eligible OpenAPI specs) | CWE, URL, parameter, evidence |
 | Network | naabu + Nmap (service versions) | Nuclei network templates | open ports and services, exposed products |
 | TLS | testssl.sh | – | protocol, cipher and certificate issues |
+
+VAScope's custom Nuclei templates cover up to 2,000 site roots, discovered URLs and parent directories combined.
 
 ## Quick start
 
@@ -60,7 +62,7 @@ open out/*/report.xlsx
 ```
 
 **Linux:**
-- Install the same tools from their official releases. All except ZAP and testssl.sh are single Go binaries.
+- Install the required scanners from their official distributions, including Nmap and the selected SAST engine.
 - Point `ZAP_BIN` at your `zap.sh`.
 - The pipeline itself needs only Bash, Python 3.9+ and `openpyxl`.
 
@@ -94,10 +96,10 @@ open out/*/report.xlsx
 | `--target URL` / `--scope FILE` | hosts or URLs in scope (repeatable / one per line) |
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
 | `--active` | also send attack payloads (ZAP active scan, Nuclei DAST) |
-| `--active-minutes N` | time limit for the ZAP active scan (default 30); large apps and APIs need more |
+| `--active-minutes N` | ZAP active-scan time limit in minutes (default 30, range 5 to 1,440); also sets the Nuclei OpenAPI timeout, with a minimum of 60 minutes |
 | `--rate N` | Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging targets. Keep the default on client production systems unless the owner agrees. |
-| `--openapi URL\|FILE` | import every operation of an OpenAPI/Swagger spec into ZAP; with `--active`, Nuclei DAST also tests every operation of an OpenAPI 3 JSON spec whose servers are all in scope |
-| `--header "Name: value"` | send a header (such as a bearer token or cookie) to the authorized sites only; kept off the command line and out of every output |
+| `--openapi URL\|FILE` | import an OpenAPI/Swagger spec into ZAP. With `--active`, Nuclei DAST accepts OpenAPI 3 JSON with in-scope servers, no server URL variables, external references, callbacks or links. A remote spec must also be on an authorized origin. |
+| `--header "Name: value"` | repeatable command-line argument (e.g. a bearer token or cookie). Katana and Nuclei read the headers from a temporary file. ZAP receives only the first header via its environment, scoped to the first live target's hostname. |
 | `--only LIST` | subset of `trivy,grype,secrets,sast,network,web,tls` |
 | `--out DIR` | empty output folder (default `out/<UTC time>`) |
 | `--check` / `--update` / `--self-test` | tool check, database refresh, built-in safety tests |
@@ -106,7 +108,7 @@ Exit code: `0` complete, `2` finished with a stage that failed or timed out (the
 
 ## The report
 
-`report.xlsx` has two sheets. Labels are in Thai, the language of the original users; the content itself (titles, CVEs, CWEs, evidence, advice) is in English as the scanners write it.
+`report.xlsx` has two sheets. Labels are in Thai, the language of the original users. Scanner-supplied content is generally in English, and VAScope generates additional titles, evidence, descriptions and remediation advice in Thai.
 
 - **Summary:**
   - Targets, authorization reference, source path and scan window
@@ -124,30 +126,32 @@ Download a real one: **[docs/sample-report.xlsx](docs/sample-report.xlsx)**. It 
 
 ## Benchmarks
 
-Measured against known answers, next to published numbers for commercial tools. Every figure can be rebuilt
-with the scripts in `benchmark/`. Method, per-category tables and caveats: **[BENCHMARK.md](BENCHMARK.md)**.
+Measured against known answers, next to published numbers for commercial tools. The scripts in `benchmark/`
+reproduce VAScope's scores, test-level agreement, alert precision and Juice Shop coverage from the scanner
+outputs. Published third-party figures come from the cited sources. Method, per-category tables and caveats
+are in **[BENCHMARK.md](BENCHMARK.md)**.
 
 | Test | VAScope | Published reference |
 |---|---|---|
 | OWASP Benchmark, source code (SAST, Youden index) | **75** (77 on the half the rules were not tuned on) | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026, not checked by us: Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark, running app (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
+| OWASP Benchmark, running app (DAST, pooled informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
 | OWASP Juice Shop 20.5.0, vulnerabilities a scanner should find | **10 of 16** | no single tool inside VAScope finds more than 4 |
 
 Where it is strong and where it is not:
 - **SQL injection:** ZAP and Nuclei together find 88% of the Benchmark's SQL injection tests; Burp Suite Pro found 69% in a 2024 study.
 - **Weak crypto, hashing and randomness in code:** found with no false positives.
-- **Injection flaws in code:** the SAST engine flags most sinks whether or not user input reaches them.
+- **Injection flaws in code:** intra-file taint analysis reduces false positives by following user input through helper functions in the same file. Some safe sinks are still flagged, especially with Semgrep CE.
 - **LDAP and XPath injection over HTTP:** nothing found.
 
 Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 42 minutes on a laptop (Apple silicon, 8 GB RAM):
 
 | | Result |
 |---|---|
-| Dependencies | 117 unique; Trivy 116, Grype 112, **111 confirmed by both** after CVE ⇄ GHSA alias matching |
+| Dependencies | 117 unique; Trivy 116, Grype 112, **111 found by both** after CVE ⇄ GHSA alias matching |
 | Code (SAST) | 53 findings, including both SQL injections at the exact lines Juice Shop marks as vulnerable |
 | Web | SQL injection in `/rest/products/search?q=` found by ZAP, Nuclei DAST and SAST; directory listing on `/ftp`; metrics without auth |
-| Endpoints tested | 165, most of them pulled from the Angular bundle, which a plain crawler cannot see |
-| Secrets | 143 (Juice Shop ships deliberate keys and JWTs), none written to disk in clear |
+| Endpoints discovered | 165 in scope, most of them pulled from the Angular bundle, which a plain crawler cannot see |
+| Secrets | 143 (Juice Shop ships deliberate keys and JWTs), raw secret fields removed from secret findings |
 | IaC | 24 Terraform misconfigurations from its `codefixes/` exercises |
 
 ## Framework coverage
@@ -158,7 +162,7 @@ Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --a
 | NestJS, Express | ✅ | ✅ | ✅ with `--openapi` (`/api-json`) and `--header` for protected routes |
 | Spring Boot (Java) | ✅ built jar/war (most complete), `pom.xml`, Gradle lock files | ✅ | ✅ with `--openapi` (`/v3/api-docs`); about 100 Spring templates incl. Actuator exposure and Spring4Shell |
 
-**For Java, scan the built artifact** (`target/*.jar` or the container image). A fat jar contains every transitive dependency; `pom.xml` alone lists only direct ones.
+**For Java, pass `--code` a directory containing the built JAR or WAR**, such as `target/`, or an extracted application filesystem. A built artifact can give more complete dependency coverage than `pom.xml` alone.
 
 ## SAST rules
 
@@ -179,25 +183,28 @@ chmod 755 cache/opengrep/opengrep
 ./scan.sh --check    # shows "semgrep: opengrep 2.2.0 (rules: VAScope, ...)"
 ```
 
-Without opengrep the stage falls back to Semgrep CE (`brew install semgrep`). The same rules then score 51,
+Set `VASCOPE_OPENGREP` to select an executable explicitly. An invalid override causes a setup error.
+Otherwise VAScope checks `PATH`, then `cache/opengrep/opengrep`, then falls back to Semgrep CE
+(`brew install semgrep`). The same rules on Semgrep CE score 51,
 because Semgrep CE analyses one function at a time.
 
 **Rules.** VAScope ships its own taint rules for Java in [`rules/java`](rules/java) (MIT, like the rest of
 VAScope). They cover SQL, OS command, LDAP and XPath injection, XSS, path traversal, trust boundary, cookies,
 and weak crypto, hash and random. For additional checks, put a third-party rule pack in
-`cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. For Java, VAScope's rules handle the CWEs
-they cover, and the third-party pack still runs for the rest (XXE, deserialization, SSRF and so on).
+`cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. The third-party pack covers other languages
+and additional Java CWEs (XXE, deserialization, SSRF and so on). VAScope drops third-party Java findings
+whose CWEs overlap with its own rules.
 
 | Rule pack | License | Use it for |
 |---|---|---|
 | VAScope rules (`rules/`, Java) | MIT | anything, including paid assessments |
-| [opengrep-rules](https://github.com/opengrep/opengrep-rules) (other languages; measured in [BENCHMARK.md](BENCHMARK.md)) | LGPL-2.1 **with the Commons Clause** | internal and non-commercial use. The Commons Clause forbids selling a product or service whose value comes substantially from the rules: ask your lawyer before using it in paid assessments |
+| [opengrep-rules](https://github.com/opengrep/opengrep-rules) (other languages and additional Java CWEs; measured in [BENCHMARK.md](BENCHMARK.md)) | LGPL-2.1 **with the Commons Clause** | internal and non-commercial use. The Commons Clause forbids selling a product or service whose value comes substantially from the rules: ask your lawyer before using it in paid assessments |
 | [Semgrep registry rules](https://github.com/semgrep/semgrep-rules) | Semgrep Rules License v1.0 | internal use only; no redistribution and no use in a service for others |
 | Rules you write yourself | yours | anything |
 
 ```bash
 git clone --depth 1 https://github.com/opengrep/opengrep-rules cache/opengrep-rules   # after reading its license
-opengrep scan --test rules/java                                                       # VAScope rules' unit tests
+./cache/opengrep/opengrep scan --test rules/java                                       # VAScope rules' unit tests (cached executable)
 ```
 
 The report keeps the rule, CWE, file and line. The matched source lines and the rule's message, which can quote code such as a hard-coded password, are never copied.

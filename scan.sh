@@ -157,7 +157,7 @@ def run(command, timeout, on_line=None, env=None):
 
 @contextmanager
 def atomic_output(path):
-    # Only sanitized content is ever written, even to the staging file.
+    # Callers sanitize selected scanner formats before writing to the staging file.
     fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -676,8 +676,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def scoped_openapi(text, base, allowed):
     """OpenAPI 3 JSON for Nuclei with every server on an authorized origin, or None.
 
-    Nuclei sends requests to the spec's own servers, so a spec naming production, an internal host or a server
-    variable is refused rather than guessed at. YAML is refused too (no YAML parser here); ZAP still imports it.
+    Server URL variables, external references, callbacks and links are also refused.
+    ZAP imports specifications separately, including YAML.
     """
     try:
         spec = json.loads(text)
@@ -748,8 +748,9 @@ def jsonl_into(items):
 def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30, rate=50):
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
-    # Header values (tokens) reach katana and nuclei through a 0600 file in the work directory, deleted after
-    # the run, and ZAP through its environment: never the command line, the output directory or the report.
+    # --header accepts repeatable command-line arguments. Katana and Nuclei read them from a 0600 file
+    # in the work directory, deleted after the run. ZAP gets only the first header through its environment,
+    # scoped to the first live target's hostname.
     # httpx only checks that a site is up and gets no header (it cannot read one from a file).
     h = []
     if headers:
@@ -809,8 +810,8 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
             (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | set(hostports))) + '\n')
             with timed_pass(nuclei_passes, 'main'):
                 run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
-            # VAScope's own templates (directory listings ...) on every discovered URL and parent directory,
-            # not only on site roots: that is where listings and stray files live
+            # VAScope's own templates (directory listings ...) cover up to 2,000 site roots, discovered URLs
+            # and parent directories combined, sorted by URL.
             paths = sorted(set(live) | set(endpoints) | directories(endpoints))[:2000]
             if paths and (HERE / 'templates').is_dir():
                 (work / 'paths.txt').write_text('\n'.join(paths) + '\n')
@@ -876,8 +877,8 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 name, _, value = headers[0].partition(':')
                 env = dict(os.environ, ZAP_AUTH_HEADER=name.strip(), ZAP_AUTH_HEADER_VALUE=value.strip(),
                            ZAP_AUTH_HEADER_SITE=split(live[0]).hostname)  # host only: ZAP ignores a value with a port
-            # systemicLimit: ZAP lists a site-wide issue (cookie flags, CSP ...) on only 5 URLs by default; developers
-            # need every affected URL to fix it. The report still shows one row per issue.
+            # systemicLimit: raise ZAP's site-wide alert limit from 5 to 10,000 instances.
+            # The Excel report groups alerts by issue and shows evidence from up to three instances.
             # A quarter of the RAM, 1.5-4 GB: at 97% heap ZAP stops the scan and writes a report with no alerts
             ram_mb = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') // 2**20
             heap = min(4096, max(1536, ram_mb // 4))
@@ -1049,12 +1050,16 @@ time.sleep(120)
 
 
 def main():
-    parser = Parser(prog='scan.sh', description='Vulnerability assessment: dependencies, secrets, config, web, network and TLS',
+    parser = Parser(prog='scan.sh',
+                    description='Vulnerability assessment covering dependencies, secrets, config, source code, web, network and TLS',
                     allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--check', action='store_true', help='check binaries, versions and local databases')
-    modes.add_argument('--update', action='store_true', help='refresh vulnerability databases (network required)')
-    modes.add_argument('--self-test', action='store_true', help='test secret sanitization and watchdog')
+    modes.add_argument('--update', action='store_true',
+                       help='refresh vulnerability databases, Nuclei templates and ZAP add-ons (network required)')
+    modes.add_argument('--self-test', action='store_true',
+                       help='test secret sanitization, SAST filtering, endpoint and OpenAPI scope, the watchdog, '
+                            'and stopped ZAP scans')
     parser.add_argument('--code', type=Path, help='local source directory')
     parser.add_argument('--out', type=Path, help='empty output directory (default out/<UTC timestamp>)')
     parser.add_argument('--only', help='comma-separated subset of trivy,grype,secrets,sast,network,web,tls')
@@ -1064,12 +1069,15 @@ def main():
     parser.add_argument('--active', action='store_true', help='also send attack payloads: ZAP active scan, nuclei DAST')
     parser.add_argument('--openapi', help='OpenAPI/Swagger spec (URL or file) for ZAP to import every API operation')
     parser.add_argument('--active-minutes', type=int, default=30, metavar='N',
-                        help='time limit for the ZAP active scan (default 30); large apps and APIs need more')
+                        help='ZAP active-scan time limit in minutes (default 30, range 5 to 1440); '
+                             'also sets the Nuclei OpenAPI timeout (minimum 60 minutes)')
     parser.add_argument('--rate', type=int, default=50, metavar='N',
                         help='Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging '
                              'targets. Keep the default on client production systems unless the owner agrees.')
     parser.add_argument('--header', action='append', default=[],
-                        help='"Name: value" sent with web requests, e.g. an Authorization bearer token (repeatable)')
+                        help='"Name: value" (repeatable command-line argument, e.g. a bearer token); '
+                             'Katana and Nuclei read headers from a temporary file, ZAP takes only the first '
+                             'via its environment, scoped to the first live target hostname')
     args = parser.parse_args(sys.argv[2:])
     if args.check or args.update or args.self_test:
         if args.code is not None or args.out is not None or args.only is not None:

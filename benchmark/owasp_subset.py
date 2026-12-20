@@ -2,7 +2,8 @@
 """Cut the OWASP Benchmark OpenAPI spec down to the categories a DAST tool can see, optionally every Nth test.
 
 usage: owasp_subset.py openapi.yaml expectedresults-1.2.csv [--every N] > subset.yaml
-A sample keeps the true/false mix of each category, so TPR/FPR stay comparable with full runs (with sampling error).
+`--every N` keeps tests whose numeric ID is divisible by N. Sampling may change the proportion of real
+and safe cases within each category.
 """
 import argparse, csv, re, sys
 

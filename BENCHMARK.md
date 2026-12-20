@@ -1,14 +1,16 @@
 # Benchmarks
 
 How well VAScope finds known vulnerabilities, measured against ground truth, next to published numbers for
-commercial tools. Every number here can be rebuilt with the scripts in [`benchmark/`](benchmark/).
+commercial tools. The scripts in [`benchmark/`](benchmark/) reproduce VAScope's scores, test-level agreement,
+alert precision and Juice Shop coverage from the scanner outputs. Published third-party figures come from
+the cited sources.
 
 **Bottom line**
 
 - **Source code (SAST):** on the OWASP Benchmark, VAScope's SAST stage scores **75**: 77 on the half of the
   tests its rules were never tuned on. Every commercial SAST tool in OWASP's published scorecards scores
   between 17 and 33. In a vendor-run test (not checked by us), Snyk Code scored 72 and CodeQL 62.
-- **Running web app (DAST):** ZAP and Nuclei together score 30.4 (informedness over all 2,740 tests).
+- **Running web app (DAST):** ZAP and Nuclei together score 30.4 (pooled informedness over all 2,740 tests).
   A 2024 study on the same measure gave Burp Suite Pro 35.1, ZAP 27.1 and Acunetix 20.3. VAScope finds
   more of the SQL injection tests than Burp did (88% against 69%), at the cost of false positives, and
   finds no LDAP or XPath injection.
@@ -27,7 +29,10 @@ times 100.
 
 - 0 means the tool cannot tell a real flaw from a safe look-alike. Flagging everything scores 0.
 - 100 means every real flaw is found and nothing safe is flagged.
-- The overall score is the average of the 11 categories, as in OWASP's own scorecards.
+- The full Benchmark score averages all 11 categories, as in OWASP's own scorecards. For subsets, the
+  scorer averages only categories with both real and safe cases.
+- The headline DAST score uses pooled informedness (the `pooled` column in `owasp_score.py`). It is
+  100 × (true positives / all real tests − false positives / all safe tests).
 
 A finding counts for a test when it sits in that test (its source file or its URL) and carries a CWE from the
 same family as the test's CWE. The families are written down in
@@ -101,8 +106,9 @@ What the numbers say:
   the score from 51 to 75. False positives on injection fell from 44–88% to 14–30%, and recall barely
   moved.
 - **Rule packs matter as much as the engine.** On the same engine, VAScope's taint rules score 75 against
-  68 for opengrep-rules. Running both packs together scores 65, because the other pack's pattern rules bring
-  their false positives back.
+  68 for opengrep-rules. Running both packs without CWE filtering scored 65, because the other pack's
+  pattern rules brought their false positives back. The current pipeline drops overlapping third-party
+  Java findings before reporting.
 - **Speed.** The SAST stage on the full Benchmark took 33 s, and on Juice Shop 7 s (Semgrep CE: 45 s).
 - **Juice Shop did not regress.** The SAST stage still finds the same 4 of the 16 tier-A vulnerabilities on
   JavaScript and TypeScript, where opengrep-rules is still used.
@@ -115,11 +121,12 @@ What the numbers say:
 
 ## Running web app: OWASP Benchmark (DAST)
 
-The Benchmark app ran on Tomcat at `https://localhost:8443/benchmark/`. VAScope ran with its defaults:
-`--active` and a 30-minute ZAP active scan. It also got the Benchmark's own OpenAPI spec, cut down to the 7
-categories visible over HTTP and converted to JSON so Nuclei could read it. The run took 88 minutes.
+The Benchmark app ran on Tomcat at `https://localhost:8443/benchmark/`. VAScope ran with `--active`
+enabled and the default ZAP active-scan duration of 30 minutes. It also got the Benchmark's own OpenAPI
+spec, cut down to the 7 categories visible over HTTP and converted to JSON so Nuclei could read it.
+The run took 88 minutes.
 
-Scored over all 2,740 tests (1,415 real, 1,325 safe), the measure used by Thota & Vemula:
+Scored using pooled informedness over all 2,740 tests (1,415 real, 1,325 safe), the measure used by Thota & Vemula:
 
 | Tool | True-positive rate | False-positive rate | Informedness |
 |---|---|---|---|
@@ -149,10 +156,11 @@ What the numbers say:
 
 - **Combining helped where the tools differ.** Nuclei DAST on every OpenAPI operation raised SQL injection
   from 55 to 73. The price is false positives: Nuclei's error-based SQL injection template flagged 11% of
-  the safe SQL tests. In the report, a finding both tools agree on is marked *confirmed*; one seen by only
-  one tool is marked *needs review*.
-- **ZAP lists a site-wide problem on 5 URLs by default.** VAScope raises that limit so developers see every
-  affected page. That alone took insecure-cookie detection from 14 to 81.
+  the safe SQL tests. In the report, confidence is *high* when two or more tools agree or ZAP's confidence
+  is Medium or higher. Other findings are marked *needs review*. The reviewer sets the separate confirmation status.
+- **ZAP lists a site-wide problem on 5 URLs by default.** VAScope raises that limit to collect more instances.
+  The Excel report groups alerts by issue and displays evidence from up to three instances. That higher
+  limit alone took insecure-cookie detection from 14 to 81.
 - **30 minutes is not enough for 1,600 endpoints.** The more there is to scan, the less time each rule
   gets. An earlier run with fewer imported operations scored 53 on command injection, against 37 here.
   ZAP's own daily run, with longer limits, does better on XSS and command injection. Use
@@ -225,7 +233,7 @@ On Juice Shop, after CVE ⇄ GHSA alias matching, there were 117 unique dependen
 | Grype only | 1 (High or Critical) |
 
 The union finds 1% more than the better single tool. The real value of the second tool is the 95% overlap:
-those findings are marked *confirmed*, and reviewers can spend their time on the other 6. There is no
+those findings are marked as high confidence, and reviewers can spend their time on the other 6. There is no
 public ground-truth benchmark for dependency scanners. Both tools read the public advisory sources (NVD,
 GitHub advisories, OSV, distribution feeds). Snyk and Black Duck add advisories from their own research
 teams; a vulnerability that exists only in such a private database is invisible to VAScope.
@@ -248,7 +256,7 @@ scripts. [`benchmark/formats.py`](benchmark/formats.py) reads these exports:
 | Tool | Export | Score on OWASP Benchmark | Score on Juice Shop | Head-to-head with a VAScope run |
 |---|---|---|---|---|
 | Burp Suite Pro | Target > Site map > Issues > *Report issues* > XML (base64 requests not needed) | ✅ | ✅ | ✅ |
-| Nessus, Nessus Essentials, Tenable | Export > *Nessus* (`.nessus`) | – | – | ✅ network and TLS |
+| Nessus, Nessus Essentials, Tenable | Export > *Nessus* (`.nessus`) | – | – | ✅ network, TLS and web |
 | CodeQL, Snyk Code, Checkmarx, Veracode, SonarQube, Semgrep Pro | SARIF | ✅ | ✅ | ✅ |
 | Snyk Open Source | `snyk test --all-projects --json` | – | ✅ | ✅ dependencies |
 
@@ -263,9 +271,15 @@ python3 benchmark/owasp_score.py "Burp Suite Pro=burp.csv" "VAScope DAST=dast.cs
 .venv/bin/python benchmark/compare.py out/<run> scan.nessus --csv diff.csv
 ```
 
-`compare.py` treats two findings as the same issue when they share a package version and advisory
-(dependencies), a file and CWE family (code), or a host:port and CWE family or CVE (web, network, TLS). It
-leaves out Info-level findings, which are inventory rather than vulnerabilities.
+`compare.py` compares findings pairwise. Each finding matches if any finding on the other side meets the
+rules below. The two matched counts can therefore differ. Info-level findings are excluded by default.
+
+| Category | Matching rule |
+|---|---|
+| Dependency | Same package name (ignoring case), identical version and at least one shared advisory ID (ignoring case) |
+| Code | Equal file paths or a suffix match at a directory boundary. Require a shared CWE family if both sides have usable CWEs, otherwise require matching line numbers. |
+| Web, Network, TLS | Same host:port and shared CWE family, or same host and shared CVE. When both sides have URLs, at least one URL path must agree, ignoring the query string. |
+| Secret, Config | Identical asset |
 
 How the readers were checked:
 - OWASP BenchmarkUtils ships small real exports in its test suite. The readers give the test cases and CWEs
@@ -281,6 +295,11 @@ itself never sends a client's dependency list or code anywhere.
 
 ## Rebuild the numbers
 
+Use the scanner outputs from the run you want to score and empty output directories for new scans.
+For Juice Shop, place version 20.5.0 in `bench/juice-shop_20.5.0`, start the application locally on port
+3000 and install the JavaScript and TypeScript rules from the opengrep-rules pack used for the measurement
+(see "SAST rules" in [README.md](README.md)).
+
 ```bash
 # OWASP Benchmark: SAST (install opengrep first, see README "SAST rules"; without it Semgrep CE scores 51)
 git clone https://github.com/OWASP-Benchmark/BenchmarkJava bench/BenchmarkJava
@@ -288,7 +307,7 @@ git clone https://github.com/OWASP-Benchmark/BenchmarkJava bench/BenchmarkJava
 python3 benchmark/owasp_results.py bench/BenchmarkJava/expectedresults-1.2.csv out/owasp-sast/semgrep.json > sast.csv
 python3 benchmark/owasp_score.py "VAScope SAST=sast.csv" bench/BenchmarkJava/scorecard/*.csv
 python3 benchmark/owasp_score.py --split odd "VAScope SAST=sast.csv"   # the half the rules were not tuned on
-opengrep scan --test rules/java                                          # the rules' own unit tests
+./cache/opengrep/opengrep scan --test rules/java                          # the rules' own unit tests (cached executable)
 
 # OWASP Benchmark: DAST (app running on https://localhost:8443/benchmark/, see its README)
 python3 benchmark/owasp_subset.py bench/BenchmarkJava/data/openapi.yaml \
@@ -298,6 +317,9 @@ ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(ARGF.read))' subset.yam
   --openapi subset.json --out out/owasp-dast
 python3 benchmark/owasp_results.py bench/BenchmarkJava/expectedresults-1.2.csv \
   out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl > dast.csv
+python3 benchmark/owasp_score.py "VAScope DAST=dast.csv"                  # headline score in the pooled column
+python3 benchmark/owasp_precision.py bench/BenchmarkJava/expectedresults-1.2.csv \
+  out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl
 
 # Juice Shop: every stage, then score against the challenge list
 ./scan.sh --code bench/juice-shop_20.5.0 --target http://127.0.0.1:3000 --auth-ref "local lab" --active --out out/js

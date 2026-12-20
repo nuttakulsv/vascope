@@ -1,12 +1,12 @@
 # VAScope
 
-**VA scan แบบ open source ที่ตรวจทุกข้อด้วยเครื่องมือ 2 ตัว แล้วออกรายงาน Excel ที่ใส่ในรายงานส่งลูกค้าหรือผู้ตรวจได้**
+**VA scan แบบ open source ที่รวมผลจากหลายเครื่องมือและตรวจทานกันในประเภทที่มีเครื่องมือเสริมกัน แล้วออกรายงาน Excel ที่ใส่ในรายงานส่งลูกค้าหรือผู้ตรวจได้**
 
 [English](README.md)
 
 เครื่องมือ VA แบบเสียเงินราคาสูงมาก และ scanner ตัวเดียวไม่ว่าจะดีแค่ไหนก็ยังหลุดบางข้อ และรายงานบางข้อที่ไม่มีอยู่จริง
-VAScope ไม่เขียน scanner engine เอง แต่เอาเครื่องมือ open source ที่ดีที่สุดมาสแกน **เป็นคู่**
-รวมผลเป็นรายการเดียว บอกว่าข้อไหน 2 เครื่องมือเห็นตรงกัน จัดลำดับตามข้อมูลการโจมตีจริง แล้วออกรายงานที่ลูกค้าหรือผู้ตรวจอ่านได้
+VAScope ใช้เครื่องมือ open source หลายตัวสแกนและตรวจทานกันในประเภทที่มีเครื่องมือเสริมกัน เช่น dependency, secret และ web/API
+รวมผลเป็นรายการเดียว จัดลำดับตามข้อมูลการโจมตีจริง แล้วออกรายงานที่ลูกค้าหรือผู้ตรวจอ่านได้
 
 ขั้นตอน: สั่งสแกน → รวมผล → จัดลำดับ → **คนยืนยัน** → ออกรายงาน → สแกนซ้ำหลังแก้
 
@@ -34,15 +34,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - ผลอยู่ที่ `out/<เวลา UTC>/` รายงานคือ `report.xlsx` ตัวอย่างรายงานจริง: [docs/sample-report.xlsx](docs/sample-report.xlsx) (สแกน OWASP Juice Shop)
 - ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
-- `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`) และถ้าใส่ `--active` ด้วย nuclei DAST จะยิงทุก operation ของ spec ด้วย (เฉพาะ OpenAPI 3 แบบ JSON ที่ server ทุกตัวอยู่ใน scope ถ้าไม่ใช่จะข้ามไป)
-- `--active-minutes N` กำหนดเวลาของ ZAP active scan (ค่าเริ่มต้น 30 นาที) แอปหรือ API ขนาดใหญ่ควรให้เวลามากขึ้น
+- `--openapi` ให้ ZAP นำเข้า spec (NestJS `/api-json`, Spring `/v3/api-docs`) ถ้าใส่ `--active` ด้วย Nuclei DAST จะรับ OpenAPI 3 แบบ JSON ที่ server ทุกตัวอยู่ใน scope ไม่มีตัวแปรใน URL ของ server ไม่มี `$ref` ภายนอก และไม่มี `callbacks` หรือ `links` ถ้าโหลด spec ผ่าน URL ตัว URL เองต้องอยู่ใน origin ที่ได้รับอนุญาตด้วย
+- `--active-minutes N` กำหนดเวลาของ ZAP active scan ตั้งแต่ 5 ถึง 1,440 นาที (ค่าเริ่มต้น 30 นาที) ใช้กำหนด timeout ของ Nuclei OpenAPI ด้วย โดย timeout มีค่าต่ำสุด 60 นาที
 - `--rate N` กำหนดจำนวน request ต่อวินาทีของ nuclei (ค่าเริ่มต้น 50 ช่วง 1 ถึง 1000) เพิ่มค่าได้สำหรับระบบ lab หรือ staging ส่วนระบบ production ของลูกค้าควรใช้ค่าเริ่มต้น เว้นแต่เจ้าของระบบจะอนุญาต
-- `--header` ใช้สแกนส่วนที่ต้อง login โดยส่ง header เฉพาะไปยังเว็บที่ได้รับอนุญาต ค่า token จะไม่อยู่บน command line และไม่ถูกเขียนลงไฟล์ผลใดๆ
+- `--header` ใช้สแกนส่วนที่ต้อง login รับค่าผ่าน command line และใส่ซ้ำได้ Katana และ Nuclei อ่าน header จากไฟล์ชั่วคราว ส่วน ZAP รับเฉพาะ header ตัวแรกผ่าน environment variable สำหรับ hostname ของเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
 - URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP หรือ nuclei ยิง
 - nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก
 - EPSS/KEV ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
 - ฐานข้อมูลที่เก่ากว่า 3 วันจะมีคำเตือน และรายงานจะแสดง "DB … เก่า N วัน" ควรตั้ง cron ให้รัน `./scan.sh --update` ทุกวัน
-- Java/Spring: ให้สแกน jar ที่ build แล้ว (`target/*.jar`) จะเห็น dependency ครบกว่าสแกน `pom.xml`
+- Java/Spring ให้ใช้ `--code` ระบุ directory ที่มีไฟล์ JAR หรือ WAR ที่ build แล้ว เช่น `target/` เพื่อให้เห็น dependency ครบกว่าสแกนเฉพาะ `pom.xml`
 
 ### สิ่งที่ต่อเข้า `scan.sh` แล้ว
 
@@ -52,33 +52,40 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Secret | Gitleaks | TruffleHog |
 | Config (Dockerfile, K8s, Terraform) | Trivy | – |
 | Source code ของเราเอง (SAST) | opengrep แบบตามข้อมูลข้ามฟังก์ชัน + rule Java ของ VAScope เอง (ถ้าไม่มี opengrep จะใช้ Semgrep CE แทน ดู "SAST rules" ใน README.md) | – |
-| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และ DAST ทั้ง URL ที่ crawl ได้และทุก operation ใน OpenAPI เมื่อใส่ `--active`) |
+| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และเมื่อใส่ `--active` จะใช้ DAST ตรวจ URL ที่ค้นพบและมี query string กับ OpenAPI ที่เข้าเงื่อนไขข้างต้น) |
 | Network | naabu + Nmap | Nuclei |
 | TLS | testssl.sh | – |
 
+template ของ VAScope ตรวจ URL หลักของเว็บ, URL ที่ค้นพบ และ directory แม่ รวมกันสูงสุด 2,000 รายการ
+
+กำหนด `VASCOPE_OPENGREP` เพื่อเลือก executable โดยตรง หากกำหนดค่าที่ใช้รันไม่ได้ ระบบจะหยุดพร้อมแจ้งข้อผิดพลาด
+ถ้าไม่กำหนด ระบบจะค้นหา opengrep ใน `PATH` แล้วจึงตรวจ `cache/opengrep/opengrep` ถ้ายังไม่พบจะใช้ Semgrep CE
+
 ใส่ชุด rule เพิ่มเติมไว้ที่ `cache/opengrep-rules` หรือกำหนด path ผ่าน `VASCOPE_SAST_RULES`
-สำหรับ Java จะใช้ rule ของ VAScope ตรวจ CWE ที่ครอบคลุมอยู่แล้ว และยังใช้ชุด rule ภายนอกตรวจ CWE อื่นๆ (เช่น XXE, deserialization, SSRF)
+ชุด rule ภายนอกใช้ตรวจภาษาอื่นและตรวจ Java เพิ่มเติมใน CWE ที่ rule ของ VAScope ยังไม่ครอบคลุม (เช่น XXE, deserialization, SSRF)
+สำหรับไฟล์ Java ระบบจะตัดผลจาก rule ภายนอกที่มี CWE ซ้ำกับ rule ของ VAScope ออก
 
 ส่วนที่ยังไม่ได้ต่อเข้า เช่น Greenbone, DefectDojo, Dependency-Track และ Lynis อยู่ใน roadmap ตามตารางด้านล่าง
 
-ผลวัดความแม่นเทียบกับเครื่องมือเสียเงิน พร้อมสคริปต์ให้ทำซ้ำได้ อยู่ใน [BENCHMARK.md](BENCHMARK.md) สรุป:
+ผลวัดความแม่นเทียบกับเครื่องมือเสียเงินอยู่ใน [BENCHMARK.md](BENCHMARK.md) มีสคริปต์คำนวณคะแนน ความเห็นตรงกัน และความแม่นยำของ alert ใน OWASP Benchmark รวมถึงผลตรวจ Juice Shop จากไฟล์ผลสแกนของ VAScope
+ส่วนตัวเลขของเครื่องมืออื่นมาจากแหล่งอ้างอิงที่ระบุไว้
 
 | การทดสอบ | VAScope | ตัวเลขที่เผยแพร่ |
 |---|---|---|
 | OWASP Benchmark ฝั่ง source code (SAST, Youden) | **75** (ครึ่งที่ไม่ได้ใช้จูน rule ได้ 77) | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง เรายังไม่ได้ตรวจซ้ำ) Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
+| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, pooled informedness รวมทุกข้อทดสอบ) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
 | OWASP Juice Shop 20.5.0 ช่องโหว่ที่ scanner ควรเจอ | **10 จาก 16** | ไม่มีเครื่องมือตัวไหนใน VAScope เจอเกิน 4 ตัวถ้าใช้ตัวเดียว |
 
 จุดแข็ง: SQL injection (เจอ 88% ของเทสต์, Burp Pro เจอ 69%), crypto/hash/random ที่อ่อนในโค้ด
 จุดอ่อน: LDAP/XPath injection ฝั่ง DAST ยังไม่เจอ, path traversal ยังอ่อน, rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นยังใช้ opengrep-rules)
-rule Java ของ VAScope เขียนและจูนโดยดูเฉพาะข้อเลขคู่ของ OWASP Benchmark แล้ววัดข้อเลขคี่ทีหลังครั้งเดียว ได้ 77 ซึ่งสูงกว่าครึ่งที่จูน (71) จึงไม่ใช่การจูนให้จำข้อสอบ
+rule Java ของ VAScope เขียนและจูนโดยดูเฉพาะข้อเลขคู่ของ OWASP Benchmark แล้ววัดข้อเลขคี่ทีหลังครั้งเดียว ได้ 77 ซึ่งสูงกว่าครึ่งที่จูน (71) เป็นหลักฐานสนับสนุนว่า rule ใช้กับข้อที่ไม่เคยเห็นระหว่างจูนได้ดี แต่ยังสรุปไม่ได้ว่าไม่มี overfitting เพราะมีข้อทดสอบที่คล้ายกันข้ามชุด
 FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
 sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
 
 **เทียบกับเครื่องมือเสียเงินแบบตัวต่อตัว:** ถ้ามี license หรือ trial ของ Burp Suite Pro, Nessus (รวม Nessus Essentials ที่ฟรี 5 IP),
 Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Checkmarx, Veracode, SonarQube) ให้สแกนเป้าหมายเดียวกันแล้วใช้
 `benchmark/compare.py` เทียบกับผลของ VAScope จะได้ว่าอะไรเจอทั้งคู่ อะไร VAScope เจอตัวเดียว และอะไรที่ VAScope พลาด
-ส่วนบนแล็บ OWASP Benchmark และ Juice Shop ให้คะแนนไฟล์ export ด้วยสคริปต์เดียวกับที่ให้คะแนน VAScope ได้เลย
+ส่วนการให้คะแนนในแล็บ ใช้ Burp XML และ SARIF ได้ทั้ง OWASP Benchmark และ Juice Shop ส่วน Snyk Open Source JSON ใช้ให้คะแนน dependency ใน Juice Shop ได้ และ Nessus ใช้เทียบผลกับ VAScope โดยตรง
 ขั้นตอนอยู่ใน [BENCHMARK.md](BENCHMARK.md#compare-a-commercial-tool-yourself)
 
 ## ชุดเครื่องมือเต็ม (รวมส่วนที่อยู่ใน roadmap)
@@ -90,7 +97,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | 3. Web app | ZAP + Nuclei | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + request/response | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
 | 4. Dependency / Container | Trivy + Grype (Syft) | หา library และ image ที่มี CVE | CVE + เวอร์ชันที่ต้องอัปเกรด | Snyk / Black Duck |
 | 5. SSL/TLS | testssl.sh + Nuclei | ตรวจ protocol, cipher, certificate | ผลการตั้งค่า TLS | ไม่ต้องซื้อ ใช้ตัวฟรีก็พอ |
-| 6. Secret ที่หลุด | TruffleHog + Gitleaks | หา key/password ที่หลุด | ยืนยันว่า key ยังใช้ได้หรือไม่ | GitGuardian |
+| 6. Secret ที่หลุด | TruffleHog + Gitleaks | หา key/password ที่หลุด | ชื่อ rule, ไฟล์และบรรทัดที่พบ | GitGuardian |
 | 7. ตรวจในเครื่อง | Lynis, OpenSCAP, Docker Bench | ตรวจ hardening เทียบ CIS | จำนวนข้อที่ผ่าน/ไม่ผ่าน CIS | CIS-CAT Pro (ของ CIS เอง) |
 | 8. รวมผล | DefectDojo | ตัดผลซ้ำ ติดตามการแก้ ออกรายงาน | ตัวรายงาน + ผลสแกนซ้ำ | PlexTrac / DefectDojo Pro |
 | 9. เฝ้าดูต่อเนื่อง | Dependency-Track | แจ้งเตือน CVE ใหม่ | ประวัติช่องโหว่ระหว่างรอบ | Snyk (ใช้ร่วมกับข้อ 4) |
@@ -117,8 +124,8 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | katana | ไล่เก็บทุก URL และ endpoint ของเว็บ | github.com/projectdiscovery/katana | MIT |
 | Amass | หา asset แบบลึก (ใช้กับลูกค้าที่มีโดเมนเยอะ) | github.com/owasp-amass/amass | Apache-2.0 |
 
-### 2. สแกนช่องโหว่: แต่ละประเภทใช้ 2 ตัวตรวจทานกัน
-ถ้าตัวหนึ่งเจอแต่อีกตัวไม่เจอ ให้คนเข้าไปดูเอง วิธีนี้ช่วยลดทั้งการหลุดช่องโหว่และ false positive
+### 2. สแกนช่องโหว่ด้วยเครื่องมือเสริมกัน
+ข้อที่เครื่องมืออย่างน้อย 2 ตัวเห็นตรงกัน หรือ ZAP มีความมั่นใจตั้งแต่ระดับ Medium ขึ้นไป จะได้ความน่าเชื่อถือระดับสูง ส่วนข้ออื่นจะขึ้นว่า "ต้องตรวจสอบ" สถานะเริ่มต้นของทุกข้อคือ "ยังไม่ยืนยัน" แล้วให้ผู้ตรวจเป็นคนกำหนดสถานะการยืนยัน
 
 | ประเภท | ตัวหลัก | ตัวตรวจทาน |
 |---|---|---|
@@ -126,7 +133,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | Web app | ZAP | Nuclei |
 | Dependency / Container | Trivy | Grype (ใช้ Syft ทำ SBOM) |
 | SSL/TLS | testssl.sh | Nuclei (ssl templates) |
-| Secret ที่หลุด | TruffleHog (ทดสอบว่า key ยังใช้ได้จริงหรือไม่) | Gitleaks |
+| Secret ที่หลุด | TruffleHog (ปิดการทดสอบว่า key ยังใช้งานได้หรือไม่) | Gitleaks |
 
 | เครื่องมือ | GitHub | License |
 |---|---|---|
@@ -141,6 +148,8 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | Gitleaks | github.com/gitleaks/gitleaks | MIT |
 
 Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าลูกค้าอนุญาต วิธีนี้จะเห็น patch level ที่การสแกนจากภายนอกมองไม่เห็น
+
+VAScope ปิดการทดสอบว่า key ยังใช้ได้จริงหรือไม่ใน TruffleHog เพื่อเลี่ยงการส่งข้อมูลไปยังบริการภายนอก
 
 ### 3. ตรวจจากในเครื่อง (ต้องได้สิทธิ์เข้าเครื่อง)
 
@@ -192,6 +201,9 @@ Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าล�
 
 ## ทำให้รายงานเชื่อถือได้
 
+รายงาน Excel ของ VAScope แสดงคะแนน CVSS และ EPSS เมื่อมีข้อมูล โดยเว้นช่องคะแนนไว้เมื่อไม่มีข้อมูล
+ส่วน CVSS vector และเวอร์ชันที่ใช้ ต้องระบุเพิ่มเติมในรายงานส่งลูกค้า
+
 ### ทุก finding ต้องมีข้อมูลเหล่านี้
 - รหัส finding ของเรา, ชื่อ, ระดับความรุนแรง
 - คะแนน CVSS พร้อม vector และระบุเวอร์ชันที่ใช้ (v3.1 หรือ v4.0)
@@ -221,7 +233,7 @@ Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าล�
   - AGPL (TruffleHog): ใช้ตามเดิมไม่มีภาระ แต่ถ้าแก้โค้ดแล้วเปิดให้คนอื่นใช้ผ่านเครือข่าย ต้องเปิดโค้ดส่วนที่แก้
   - NPSL (Nmap): ถ้าจะแจกจ่ายหรือฝัง Nmap ไปในซอฟต์แวร์ที่ขาย ต้องซื้อ OEM license
   - rule ของ VAScope (`rules/`, ตอนนี้มี Java): MIT ใช้ในงาน VA ที่เก็บเงินลูกค้าได้
-  - opengrep-rules (ใช้กับภาษาอื่นนอกจาก Java): LGPL-2.1 + Commons Clause ห้ามขายสินค้าหรือบริการที่คุณค่าหลักมาจาก rule ชุดนี้ ก่อนใช้ในงาน VA ที่เก็บเงินลูกค้าควรให้ทนายดู
+  - opengrep-rules (ใช้ตรวจภาษาอื่นและตรวจ CWE เพิ่มเติมใน Java): LGPL-2.1 + Commons Clause ห้ามขายสินค้าหรือบริการที่คุณค่าหลักมาจาก rule ชุดนี้ ก่อนใช้ในงาน VA ที่เก็บเงินลูกค้าควรให้ทนายดู
   - Semgrep registry rules: ใช้ได้เฉพาะภายในองค์กร ห้ามใช้ให้บริการผู้อื่น
   - ถ้าจะขายเป็นบริการ ให้เช็ก license ของทุกตัวอีกครั้ง
 - PCI DSS external scan ต้องใช้ ASV ที่ได้รับรองเท่านั้น สแกนเองแทนไม่ได้

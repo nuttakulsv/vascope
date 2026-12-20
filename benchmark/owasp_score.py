@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score tools on OWASP Benchmark the way its scorecards do: Youden index = TPR - FPR, per category.
+"""Score tools on OWASP Benchmark: Youden index = TPR - FPR per category, averaged and pooled across tests.
 
 Input files use the scorecard CSV format shipped with BenchmarkJava:
     test name, category, CWE, real vulnerability, identified by tool, pass/fail
@@ -41,7 +41,7 @@ def combine(parts):
 
 
 def score(rows):
-    """{category: (tpr, fpr, youden)} plus 'average' over categories with both classes."""
+    """{category: (tpr, fpr, youden)} plus 'average' over categories with both classes and 'pooled' over all tests."""
     out = {}
     for cat in CATEGORIES:
         sel = [(real, ident) for c, real, ident in rows.values() if c == cat]
@@ -57,6 +57,12 @@ def score(rows):
         out[cat] = (tpr, fpr, tpr - fpr)
     if out:
         out['average'] = tuple(sum(v[i] for v in out.values()) / len(out) for i in range(3))
+    pos = sum(real for _, real, _ in rows.values())
+    neg = len(rows) - pos
+    if pos and neg:
+        tpr = sum(real and ident for _, real, ident in rows.values()) / pos
+        fpr = sum(not real and ident for _, real, ident in rows.values()) / neg
+        out['pooled'] = (tpr, fpr, tpr - fpr)
     return out
 
 
@@ -83,10 +89,14 @@ def main(args):
         rows = combine([load(f) for f in files])
         tools[name or label(files[0])] = split(rows, half) if half else rows
     scores = {name: score(rows) for name, rows in tools.items()}
-    cats = [c for c in CATEGORIES if any(c in s for s in scores.values())] + ['average']
+    cats = [c for c in CATEGORIES if any(c in s for s in scores.values())] + ['average', 'pooled']
     print('tool,' + ','.join(cats))
     for name, s in scores.items():
-        print(name + ',' + ','.join(f'{s[c][2] * 100:.0f}' if c in s else '' for c in cats))
+        values = []
+        for c in cats:
+            precision = 1 if c == 'pooled' else 0
+            values.append(f'{s[c][2] * 100:.{precision}f}' if c in s else '')
+        print(name + ',' + ','.join(values))
     return scores
 
 
@@ -94,7 +104,7 @@ def selftest():
     import io
     import subprocess
     import tempfile
-    from contextlib import redirect_stderr
+    from contextlib import redirect_stderr, redirect_stdout
     d = tempfile.mkdtemp()
     a, b = os.path.join(d, 'a.csv'), os.path.join(d, 'b.csv')
     rows = [('T1', 'sqli', 'true'), ('T2', 'sqli', 'true'), ('T3', 'sqli', 'false'), ('T4', 'sqli', 'false')]
@@ -109,9 +119,15 @@ def selftest():
     one_class = {'T5': ('xss', True, True), 'T6': ('cmdi', False, False)}
     notes = io.StringIO()
     with redirect_stderr(notes):
-        assert score(dict(load(a), **one_class)) == {'sqli': (0.5, 0.5, 0.0), 'average': (0.5, 0.5, 0.0)}
-        assert score(one_class) == {}
+        assert score(dict(load(a), **one_class)) == {
+            'sqli': (0.5, 0.5, 0.0), 'average': (0.5, 0.5, 0.0), 'pooled': (2 / 3, 1 / 3, 1 / 3)}
+        assert score(one_class) == {'pooled': (1.0, 0.0, 1.0)}
+        assert score({'T5': one_class['T5']}) == {}
     assert 'skipping xss (no negatives)' in notes.getvalue() and 'skipping cmdi (no positives)' in notes.getvalue()
+    output = io.StringIO()
+    with redirect_stdout(output):
+        main([f'combo={a}+{b}'])
+    assert output.getvalue() == 'tool,sqli,average,pooled\ncombo,50,50,50.0\n'
     for args in (['--split', 'invalid', a], ['--split']):
         bad = subprocess.run([sys.executable, '-O', __file__, *args], capture_output=True, text=True)
         assert bad.returncode != 0 and '--split takes even or odd' in bad.stderr

@@ -23,7 +23,7 @@ import formats
 EQUIV = {22: {22, 23, 36, 73}, 78: {77, 78}, 79: {79, 80}, 89: {89, 564, 943}, 90: {90}, 327: {326, 327, 696},
          328: {328, 759, 916}, 330: {330, 338}, 501: {501}, 614: {614}, 643: {643}}
 TEST = re.compile(r'BenchmarkTest(\d{5})')
-# Nuclei DAST templates carry tags, not CWEs: the same table report.py uses to corroborate them with ZAP
+# Some Nuclei DAST templates omit CWE IDs. Use the same tag-to-CWE mapping as report.py when IDs are missing.
 TAG_CWE = {'sqli': 89, 'xss': 79, 'ssrf': 918, 'lfi': 22, 'ssti': 1336, 'redirect': 601, 'xxe': 611, 'crlf': 93,
            'cmdi': 78}
 

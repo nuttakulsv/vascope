@@ -4,7 +4,8 @@
     .venv/bin/python benchmark/truth_score.py out/<run> benchmark/juice-shop-20.5.0-truth.csv
     .venv/bin/python benchmark/truth_score.py burp.xml   benchmark/juice-shop-20.5.0-truth.csv   (another tool's export)
 
-Findings are loaded with report.py's own loaders, so the score reflects exactly what the report shows.
+VAScope runs are scored from the same parsed findings as the report, before report-specific severity
+adjustments, corroboration and enrichment. External exports are read through formats.py.
 Match syntax: clauses separated by ' | ' (any clause may match); inside a clause 'key=value' terms joined by
 '&' must all hold. Keys: cwe=89/79 (any of), pkg=a/b (dependency name, any of), category=Secret,
 where=REGEX (finding URL, file or asset), title=REGEX.

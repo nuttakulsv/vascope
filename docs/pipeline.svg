@@ -75,7 +75,7 @@
     <text x="678" y="86" font-weight="600" font-size="13">One finding list</text>
     <text x="678" y="112">dedupe + merge</text>
     <text x="678" y="136">CVE ⇄ GHSA alias</text>
-    <text x="678" y="160">2 tools = confirmed</text>
+    <text x="678" y="154">High confidence<tspan x="678" dy="13" font-size="11">2+ tools or ZAP ≥ Medium</tspan></text>
     <text x="678" y="184">CVSS · EPSS</text>
     <text x="678" y="208">CISA KEV</text>
     <text x="678" y="244" font-size="11" fill="#64748b">feeds cached locally</text>

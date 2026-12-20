@@ -6,8 +6,8 @@
     Nessus           .nessus (NessusClientData_v2) export from Nessus, Nessus Essentials or Tenable.io
     Snyk JSON        snyk test --json (Snyk Open Source)
 
-The loaders call F.add / F.add_dep with the same keys and fields report.py uses, so a report.Findings works,
-and so does any object with those two methods. Standard library only.
+The loaders use the F.add / F.add_dep interfaces from report.py, with format-specific deduplication keys
+and a shared finding structure. Any object with those two methods works. Standard library only.
 """
 import json
 import re
