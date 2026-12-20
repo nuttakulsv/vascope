@@ -41,18 +41,22 @@ def combine(parts):
 
 
 def score(rows):
-    """{category: (tpr, fpr, youden)} plus 'average' over categories present."""
+    """{category: (tpr, fpr, youden)} plus 'average' over categories with both classes."""
     out = {}
     for cat in CATEGORIES:
         sel = [(real, ident) for c, real, ident in rows.values() if c == cat]
         if not sel:
             continue
-        pos = sum(1 for real, _ in sel if real) or 1
-        neg = sum(1 for real, _ in sel if not real) or 1
+        pos = sum(1 for real, _ in sel if real)
+        neg = len(sel) - pos
+        if not pos or not neg:
+            print(f'note: skipping {cat} (no {"positives" if not pos else "negatives"})', file=sys.stderr)
+            continue
         tpr = sum(1 for real, ident in sel if real and ident) / pos
         fpr = sum(1 for real, ident in sel if not real and ident) / neg
         out[cat] = (tpr, fpr, tpr - fpr)
-    out['average'] = tuple(sum(v[i] for v in out.values()) / len(out) for i in range(3))
+    if out:
+        out['average'] = tuple(sum(v[i] for v in out.values()) / len(out) for i in range(3))
     return out
 
 
@@ -69,8 +73,9 @@ def split(rows, half):
 def main(args):
     half = None
     if args[:1] == ['--split']:
+        if len(args) < 2 or args[1] not in ('even', 'odd'):
+            sys.exit('--split takes even or odd')
         half, args = args[1], args[2:]
-        assert half in ('even', 'odd'), '--split takes even or odd'
     tools = {}
     for arg in args:
         name, _, spec = arg.rpartition('=') if '=' in arg else (None, None, arg)
@@ -86,7 +91,10 @@ def main(args):
 
 
 def selftest():
+    import io
+    import subprocess
     import tempfile
+    from contextlib import redirect_stderr
     d = tempfile.mkdtemp()
     a, b = os.path.join(d, 'a.csv'), os.path.join(d, 'b.csv')
     rows = [('T1', 'sqli', 'true'), ('T2', 'sqli', 'true'), ('T3', 'sqli', 'false'), ('T4', 'sqli', 'false')]
@@ -98,6 +106,15 @@ def selftest():
     s = score(combine([load(a), load(b)]))['sqli']
     assert s == (1.0, 0.5, 0.5), s
     assert set(split(load(a), 'even')) == {'T2', 'T4'} and set(split(load(a), 'odd')) == {'T1', 'T3'}
+    one_class = {'T5': ('xss', True, True), 'T6': ('cmdi', False, False)}
+    notes = io.StringIO()
+    with redirect_stderr(notes):
+        assert score(dict(load(a), **one_class)) == {'sqli': (0.5, 0.5, 0.0), 'average': (0.5, 0.5, 0.0)}
+        assert score(one_class) == {}
+    assert 'skipping xss (no negatives)' in notes.getvalue() and 'skipping cmdi (no positives)' in notes.getvalue()
+    for args in (['--split', 'invalid', a], ['--split']):
+        bad = subprocess.run([sys.executable, '-O', __file__, *args], capture_output=True, text=True)
+        assert bad.returncode != 0 and '--split takes even or odd' in bad.stderr
     print('selftest ok')
 
 

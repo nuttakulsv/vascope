@@ -68,7 +68,10 @@ even-numbered test cases. The odd-numbered half was scored once, at the end:
 | Even tests (used for tuning) | 71 | 46 |
 | Odd tests (never seen while tuning) | **77** | 42 |
 
-The half nobody tuned on scores higher, not lower, so the gain is not an artefact of fitting the test suite.
+The half nobody tuned on scores higher, not lower. That is good evidence the gain does not come from
+fitting the test suite, but it is not proof. The split goes by test number, and generated test cases can
+repeat. 16 tests (0.6%) have a twin in the other half whose code is the same apart from names and string
+literals. Leaving those 16 out moves each half by 0.1.
 The rules name only standard APIs, such as the Servlet and Spring request accessors, JDBC, `Runtime.exec`,
 JNDI, `javax.xml.xpath` and `java.io`. They contain nothing specific to OWASP Benchmark. Rebuild the split
 with `owasp_score.py --split even|odd`.

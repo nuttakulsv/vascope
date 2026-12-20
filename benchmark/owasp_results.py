@@ -21,7 +21,7 @@ import sys
 import formats
 
 EQUIV = {22: {22, 23, 36, 73}, 78: {77, 78}, 79: {79, 80}, 89: {89, 564, 943}, 90: {90}, 327: {326, 327, 696},
-         328: {328, 759, 916}, 330: {330, 338}, 501: {501}, 614: {614, 1004}, 643: {643}}
+         328: {328, 759, 916}, 330: {330, 338}, 501: {501}, 614: {614}, 643: {643}}
 TEST = re.compile(r'BenchmarkTest(\d{5})')
 # Nuclei DAST templates carry tags, not CWEs: the same table report.py uses to corroborate them with ZAP
 TAG_CWE = {'sqli': 89, 'xss': 79, 'ssrf': 918, 'lfi': 22, 'ssti': 1336, 'redirect': 601, 'xxe': 611, 'crlf': 93,
@@ -75,7 +75,7 @@ def exported(path):
 
 
 def read(path):
-    text = open(path, encoding='utf-8', errors='replace').read()
+    text = formats.decode_export(open(path, 'rb').read())
     if text.lstrip('\ufeff \r\n\t').startswith('<'):
         root = formats.parse_xml(path)  # refuses entity declarations
         return spotbugs(root) if root.tag == 'BugCollection' else exported(path)
@@ -114,7 +114,7 @@ def selftest():
     d = tempfile.mkdtemp()
     exp = os.path.join(d, 'e.csv')
     open(exp, 'w').write('# h\nBenchmarkTest00001,sqli,true,89\nBenchmarkTest00002,sqli,false,89\n'
-                         'BenchmarkTest00003,hash,true,328\n')
+                         'BenchmarkTest00003,hash,true,328\nBenchmarkTest00004,securecookie,true,614\n')
     sg = os.path.join(d, 's.json')
     json.dump({'results': [
         {'path': 'src/main/java/org/owasp/benchmark/testcode/BenchmarkTest00001.java',
@@ -135,18 +135,20 @@ def selftest():
             'artifactLocation': {'uri': 'src/main/java/org/owasp/benchmark/testcode/BenchmarkTest00003.java'},
             'region': {'startLine': 9}}}]}]}]}, open(sarif, 'w'))
     burp = os.path.join(d, 'b.xml')
-    open(burp, 'w').write('<issues><issue><name>SQL injection</name><host>https://localhost:8443</host>'
+    open(burp, 'w', encoding='utf-16').write('<issues><issue><name>SQL injection</name><host>https://localhost:8443</host>'
                           '<path>/benchmark/sqli-00/BenchmarkTest00001</path><severity>High</severity></issue></issues>')
     assert dict(identified([sarif, burp])) == {'BenchmarkTest00003': {327}, 'BenchmarkTest00001': {89}}
     vs = os.path.join(d, 'v.json')
-    json.dump({'results': [{'class': 'org.owasp.benchmark.testcode.BenchmarkTest00003', 'cwe': '328'}]}, open(vs, 'w'))
+    json.dump({'results': [{'class': 'org.owasp.benchmark.testcode.BenchmarkTest00003', 'cwe': '328'},
+                          {'class': 'org.owasp.benchmark.testcode.BenchmarkTest00004', 'cwe': '1004'}]}, open(vs, 'w'))
     buf = io.StringIO()
     main(exp, [vs], buf)
     assert buf.getvalue().splitlines()[3].split(', ')[4] == 'true'
+    assert buf.getvalue().splitlines()[4].split(', ')[4] == 'false'  # HttpOnly does not identify missing Secure
     buf = io.StringIO()
     main(exp, [sg, z], buf)
     rows = [l.split(', ') for l in buf.getvalue().splitlines()[1:]]
-    assert [r[4] for r in rows] == ['true', 'true', 'false'], rows  # 327 is not a hash finding
+    assert [r[4] for r in rows] == ['true', 'true', 'false', 'false'], rows  # 327 is not a hash finding
     print('selftest ok')
 
 
