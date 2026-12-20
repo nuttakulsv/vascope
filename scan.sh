@@ -807,7 +807,9 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
             findings = []
             base = ['nuclei', '-jsonl', '-or', '-ni', '-duc', '-silent', '-rl', str(rate), '-c', '10', '-bs', '10',
                     '-timeout', '10', '-retries', '1', *h]  # -ni: no OAST callbacks to third-party servers
-            (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | set(hostports))) + '\n')
+            # A port that is already a live site is scanned through its URL: listing it twice doubled the main pass
+            web_ports = {f'{split(u).hostname}:{split(u).port or (443 if u.startswith("https://") else 80)}' for u in live}
+            (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | (set(hostports) - web_ports))) + '\n')
             with timed_pass(nuclei_passes, 'main'):
                 run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
             # VAScope's own templates (directory listings ...) cover up to 2,000 site roots, discovered URLs
