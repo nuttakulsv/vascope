@@ -34,7 +34,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - ผลอยู่ที่ `out/<เวลา UTC>/` รายงานคือ `report.xlsx` ตัวอย่างรายงานจริง: [docs/sample-report.xlsx](docs/sample-report.xlsx) (สแกน OWASP Juice Shop)
 - ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
-- `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`)
+- `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`) และถ้าใส่ `--active` ด้วย nuclei DAST จะยิงทุก operation ของ spec ด้วย (เฉพาะ OpenAPI 3 แบบ JSON ที่ server ทุกตัวอยู่ใน scope ถ้าไม่ใช่จะข้ามไป)
+- `--active-minutes N` กำหนดเวลาของ ZAP active scan (ค่าเริ่มต้น 30 นาที) แอปหรือ API ขนาดใหญ่ควรให้เวลามากขึ้น
 - `--header` ใช้สแกนส่วนที่ต้อง login โดยส่ง header เฉพาะไปยังเว็บที่ได้รับอนุญาต ค่า token จะไม่อยู่บน command line และไม่ถูกเขียนลงไฟล์ผลใดๆ
 - URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP หรือ nuclei ยิง
 - nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก
@@ -49,11 +50,25 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Dependency | Trivy (อ่านทั้ง lock file และ package ที่ติดตั้งแล้ว) | Grype (ใช้ SBOM จาก Syft) |
 | Secret | Gitleaks | TruffleHog |
 | Config (Dockerfile, K8s, Terraform) | Trivy | – |
-| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (DAST เมื่อใส่ `--active`) |
+| Source code ของเราเอง (SAST) | Semgrep CE + ชุด rule ที่เลือกเอง (ดู "SAST rules" ใน README.md) | – |
+| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และ DAST ทั้ง URL ที่ crawl ได้และทุก operation ใน OpenAPI เมื่อใส่ `--active`) |
 | Network | naabu + Nmap | Nuclei |
 | TLS | testssl.sh | – |
 
-ส่วนที่ยังไม่ได้ต่อเข้า เช่น Greenbone, DefectDojo, Dependency-Track, Lynis และ Opengrep อยู่ใน roadmap ตามตารางด้านล่าง
+ส่วนที่ยังไม่ได้ต่อเข้า เช่น Greenbone, DefectDojo, Dependency-Track และ Lynis อยู่ใน roadmap ตามตารางด้านล่าง
+
+ผลวัดความแม่นเทียบกับเครื่องมือเสียเงิน พร้อมสคริปต์ให้ทำซ้ำได้ อยู่ใน [BENCHMARK.md](BENCHMARK.md) สรุป:
+
+| การทดสอบ | VAScope | ตัวเลขที่เผยแพร่ |
+|---|---|---|
+| OWASP Benchmark ฝั่ง source code (SAST, Youden) | **44** | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง) Snyk Code 72, CodeQL 62 |
+| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
+| OWASP Juice Shop 20.5.0 ช่องโหว่ที่ scanner ควรเจอ | **10 จาก 16** | ไม่มีเครื่องมือตัวไหนใน VAScope เจอเกิน 4 ตัวถ้าใช้ตัวเดียว |
+
+จุดแข็ง: SQL injection (เจอ 88% ของเทสต์, Burp Pro เจอ 69%), crypto/hash/random ที่อ่อนในโค้ด
+จุดอ่อน: LDAP/XPath injection ฝั่ง DAST ยังไม่เจอ, path traversal ยังอ่อน, SAST แยก injection จริงกับหลอกได้ไม่ดี
+FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
+sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
 
 ## ชุดเครื่องมือเต็ม (รวมส่วนที่อยู่ใน roadmap)
 
@@ -70,7 +85,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | 9. เฝ้าดูต่อเนื่อง | Dependency-Track | แจ้งเตือน CVE ใหม่ | ประวัติช่องโหว่ระหว่างรอบ | Snyk (ใช้ร่วมกับข้อ 4) |
 | 10. วัดความแม่น | Juice Shop, DVWA, OWASP Benchmark | สแกนแอปที่รู้ช่องโหว่อยู่แล้ว | ตัวเลขยืนยันว่า scanner เจอจริง | จ้าง pentest บุคคลที่สามมาเทียบผล |
 | ถ้าลูกค้าใช้ cloud / K8s | Prowler, Kubescape, kube-bench | ตรวจค่าตั้ง cloud และ Kubernetes | ผลเทียบ CIS | Wiz |
-| ถ้าต้องสแกน source code | Opengrep | หาช่องโหว่ใน code | CWE + บรรทัดที่พบ | Checkmarx / Veracode / Semgrep (เสียเงิน) |
+| สแกน source code (ต่อเข้าแล้ว) | Semgrep CE + ชุด rule ที่เลือกเอง | หาช่องโหว่ใน code | CWE + บรรทัดที่พบ | Checkmarx / Veracode / Snyk Code / Semgrep (เสียเงิน) |
 
 ถ้ามีงบจำกัด ให้ซื้อ **Nessus Professional** กับ **Burp Suite Professional** ก่อน ทั้งสองตัวเป็นที่รู้จักของผู้ตรวจ และคิดราคาต่อคนหรือต่อเครื่อง ไม่ได้คิดตามจำนวน asset
 ราคาให้ขอใบเสนอราคาจากผู้ขายโดยตรง เพราะเปลี่ยนบ่อยและต่างกันตามขนาดงาน
@@ -151,7 +166,7 @@ Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าล�
 | Prowler | ลูกค้าใช้ AWS, GCP หรือ Azure | github.com/prowler-cloud/prowler | Apache-2.0 |
 | Kubescape | ลูกค้าใช้ Kubernetes | github.com/kubescape/kubescape | Apache-2.0 |
 | kube-bench | ลูกค้าใช้ Kubernetes (ตรวจตาม CIS) | github.com/aquasecurity/kube-bench | Apache-2.0 |
-| Opengrep | ต้องสแกน source code (เลือกตัวนี้แทน Semgrep เพราะ rule ของ Semgrep มีข้อจำกัดเชิงพาณิชย์) | github.com/opengrep/opengrep | LGPL-2.1 |
+| Semgrep CE / Opengrep (engine) | สแกน source code (ต่อเข้าแล้ว) engine ทั้งคู่เป็น LGPL ใช้ได้ ข้อจำกัดอยู่ที่ชุด rule: rule ของ Semgrep ใช้ได้เฉพาะภายใน ส่วน opengrep-rules ติด Commons Clause | github.com/semgrep/semgrep, github.com/opengrep/opengrep | LGPL-2.1 |
 
 ## ไม่ใช้ (พร้อมเหตุผล)
 
@@ -194,6 +209,8 @@ Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าล�
 - License:
   - AGPL (TruffleHog): ใช้ตามเดิมไม่มีภาระ แต่ถ้าแก้โค้ดแล้วเปิดให้คนอื่นใช้ผ่านเครือข่าย ต้องเปิดโค้ดส่วนที่แก้
   - NPSL (Nmap): ถ้าจะแจกจ่ายหรือฝัง Nmap ไปในซอฟต์แวร์ที่ขาย ต้องซื้อ OEM license
+  - opengrep-rules (ชุด rule SAST ที่ใช้วัดผล): LGPL-2.1 + Commons Clause ห้ามขายสินค้าหรือบริการที่คุณค่าหลักมาจาก rule ชุดนี้ ก่อนใช้ในงาน VA ที่เก็บเงินลูกค้าควรให้ทนายดู หรือเขียน rule เอง
+  - Semgrep registry rules: ใช้ได้เฉพาะภายในองค์กร ห้ามใช้ให้บริการผู้อื่น
   - ถ้าจะขายเป็นบริการ ให้เช็ก license ของทุกตัวอีกครั้ง
 - PCI DSS external scan ต้องใช้ ASV ที่ได้รับรองเท่านั้น สแกนเองแทนไม่ได้
 - ถ้าลูกค้าเป็นหน่วยงานรัฐหรือต้องผ่านผู้ตรวจ ให้ถามก่อนว่าต้องการรายงานรูปแบบไหน และยอมรับรายงานที่เราทำเองหรือไม่

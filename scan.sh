@@ -29,12 +29,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 HERE = Path(sys.argv[1])
 REPORT_PYTHON = HERE / '.venv/bin/python'
-SCANNERS = ('trivy', 'syft', 'grype', 'gitleaks', 'trufflehog')
+SCANNERS = ('trivy', 'syft', 'grype', 'gitleaks', 'trufflehog', 'semgrep')
 REMOTE = ('httpx', 'naabu', 'nmap', 'katana', 'nuclei', 'zap', 'testssl')
 ZAP_BIN = os.environ.get('ZAP_BIN', '/Applications/ZAP.app/Contents/Java/zap.sh')
 ZAP_CACHE = HERE / 'cache' / 'zap'  # add-ons refreshed by --update, copied into each run's fresh ZAP home
@@ -42,7 +43,11 @@ STALE_DAYS = 3
 JAVA_DB = Path(os.environ.get('TRIVY_CACHE_DIR') or Path.home() / (
     'Library/Caches' if sys.platform == 'darwin' else '.cache') / 'trivy') / 'java-db' / 'metadata.json'
 BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh'}
-LOCAL_STAGES, REMOTE_STAGES = {'trivy', 'grype', 'secrets'}, {'network', 'web', 'tls'}
+LOCAL_STAGES, REMOTE_STAGES = {'trivy', 'grype', 'secrets', 'sast'}, {'network', 'web', 'tls'}
+# Rule pack for semgrep. opengrep-rules is LGPL-2.1 plus the Commons Clause (no selling): see README before paid use.
+SAST_RULES = Path(os.environ.get('VASCOPE_SAST_RULES') or HERE / 'cache' / 'opengrep-rules')
+SAST_LANGS = ('java', 'kotlin', 'scala', 'javascript', 'typescript', 'python', 'go', 'php', 'csharp', 'ruby',
+              'rust', 'c', 'swift')
 TARGET_RE = re.compile(r'(?:https?://)?[A-Za-z0-9.-]+(?::\d{1,5})?(?:/\S*)?')
 JS_PATH = re.compile(r'(?:[`"\']|\})(/[A-Za-z0-9_\-][A-Za-z0-9_\-./]*'
                      r'(?:\?[A-Za-z0-9_\-]+=[^`"\'\s&]*(?:&[A-Za-z0-9_\-]+=[^`"\'\s&]*)*)?)')
@@ -204,6 +209,33 @@ def safe_identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_. +/()-]{1,200}', value):
         raise ToolError('invalid secret detector identifier')
     return value
+
+
+def sast_configs():
+    return [SAST_RULES / lang for lang in SAST_LANGS if (SAST_RULES / lang).is_dir()]
+
+
+def shorten_tokens(text, limit=400):
+    # rule messages can interpolate matched code: long space-free runs (keys, tokens) are cut
+    return re.sub(r'\S{24,}', lambda m: m[0][:4] + '…', str(text or ''))[:limit]
+
+
+def sanitize_semgrep(data):
+    """Allowlist: 'lines', 'metavars', fingerprints and dataflow traces carry source code."""
+    results = []
+    for r in array(obj(data).get('results')):
+        r, extra = obj(r), obj(obj(r).get('extra'))
+        md = obj(extra.get('metadata'))
+        cwe = md.get('cwe') if isinstance(md.get('cwe'), list) else [md.get('cwe')]
+        results.append({
+            'check_id': safe_identifier(r.get('check_id')), 'path': safe_location(r.get('path')),
+            'line': safe_line(obj(r.get('start')).get('line')),
+            'severity': extra.get('severity') if extra.get('severity') in ('ERROR', 'WARNING', 'INFO') else 'INFO',
+            'message': shorten_tokens(extra.get('message')), 'cwe': strings(cwe)[:5],
+            'confidence': md.get('confidence') if isinstance(md.get('confidence'), str) else None,
+            'references': strings(md.get('references'))[:5],
+        })
+    return {'results': results}
 
 
 def sanitize_gitleaks(data):
@@ -379,6 +411,7 @@ def version_info(name):
         'grype': ['grype', 'version', '-o', 'json'],
         'gitleaks': ['gitleaks', 'version'],
         'trufflehog': ['trufflehog', '--no-update', '--version'],
+        'semgrep': ['semgrep', '--version', '--disable-version-check'],
     }
     raw = run(commands[name], 30)
     if name in ('trivy', 'syft', 'grype'):
@@ -387,6 +420,10 @@ def version_info(name):
     else:
         version = safe_identifier(raw.decode().strip().split()[-1])
         info = {}
+    if name == 'semgrep':
+        if not sast_configs():
+            raise ToolError(f'no rule pack in {SAST_RULES}', 'unavailable')
+        version += f' (rules {SAST_RULES.name})'
     if name == 'trivy':
         db = info.get('VulnerabilityDB') or {}
         default_cache = (Path.home() / 'Library/Caches' if sys.platform == 'darwin'
@@ -439,12 +476,13 @@ def prepare_output(path):
     return path.resolve()
 
 
-def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=()):
+def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30):
     check_report()
     started = datetime.now().strftime('%Y-%m-%d %H:%M')
     needed = [name for name in SCANNERS if name in selected or
               (name == 'syft' and 'grype' in selected) or
-              (name in ('gitleaks', 'trufflehog') and 'secrets' in selected)]
+              (name in ('gitleaks', 'trufflehog') and 'secrets' in selected) or
+              (name == 'semgrep' and 'sast' in selected)]
     needed += [name for name in REMOTE if
                (name == 'httpx' and selected & {'web', 'tls'}) or
                (name in ('naabu', 'nmap') and 'network' in selected) or
@@ -508,11 +546,17 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
             '--concurrency=2', '--fail-on-scan-errors',
         ], out / 'trufflehog.jsonl', 900))
 
+    if 'sast' in selected:
+        partial |= not stage('semgrep', lambda: scan_json([
+            'semgrep', 'scan', '--metrics=off', '--disable-version-check', '--quiet', '--json', '-j', '2',
+            '--no-git-ignore',  # scan the folder like the other tools, not only files git tracks
+            '--timeout', '30', '--max-memory', '2500', *[a for c in sast_configs() for a in ('--config', c)], code,
+        ], 1800, out / 'semgrep.json', sanitize_semgrep))
     coverage = {}
     if targets:
         work = Path(tempfile.mkdtemp(prefix='va-web-'))
         try:
-            partial |= not web_and_network(targets, out, work, selected, active, stage, coverage, openapi, headers)
+            partial |= not web_and_network(targets, out, work, selected, active, stage, coverage, openapi, headers, minutes)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -581,6 +625,50 @@ def mask_extracted(value):
     return re.sub(r'\S{20,}', lambda m: m[0][:4] + '…', value)
 
 
+def directories(urls):
+    """/a/b/c.js -> /a, /a/b"""
+    found = set()
+    for url in urls:
+        parts = split(url)
+        segments = parts.path.split('/')[1:-1]
+        found |= {f'{parts.scheme}://{parts.netloc}/' + '/'.join(segments[:i]) for i in range(1, len(segments) + 1)}
+    return found
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # urllib then raises HTTPError (an OSError) instead of following
+
+
+def scoped_openapi(text, base, allowed):
+    """OpenAPI 3 JSON for Nuclei with every server on an authorized origin, or None.
+
+    Nuclei sends requests to the spec's own servers, so a spec naming production, an internal host or a server
+    variable is refused rather than guessed at. YAML is refused too (no YAML parser here); ZAP still imports it.
+    """
+    try:
+        spec = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(spec, dict) or not str(spec.get('openapi', '')).startswith('3'):
+        return None
+    def servers(node):
+        listed = node.get('servers')
+        return [s for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
+    urls, stack = [], [spec]
+    while stack:  # servers can also sit on a path or an operation
+        node = stack.pop()
+        if isinstance(node, dict):
+            urls += [str(s.get('url', '')) for s in servers(node)]
+            stack += node.values()
+        elif isinstance(node, list):
+            stack += node
+    if any('{' in u or origin(urljoin(base, u)) not in allowed for u in urls):
+        return None
+    spec['servers'] = [{'url': urljoin(base, str(s.get('url', '')))} for s in servers(spec)] or [{'url': base}]
+    return spec
+
+
 def js_endpoints(urls, allowed):
     """Paths quoted in the app's own JS bundles: SPA/API routes a link crawler never clicks to."""
     # limit: regex heuristic, misses paths built at runtime; an OpenAPI import is the upgrade
@@ -613,7 +701,7 @@ def jsonl_into(items):
     return lambda line: line.strip() and items.append(json.loads(line))
 
 
-def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=()):
+def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30):
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
     # Header values (tokens) reach katana and nuclei through a 0600 file in the work directory, deleted after
@@ -674,10 +762,37 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                     '-timeout', '10', '-retries', '1', *h]  # -ni: no OAST callbacks to third-party servers
             (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | set(hostports))) + '\n')
             run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
+            # VAScope's own templates (directory listings ...) on every discovered URL and parent directory,
+            # not only on site roots: that is where listings and stray files live
+            paths = sorted(set(live) | set(endpoints) | directories(endpoints))[:2000]
+            if paths and (HERE / 'templates').is_dir():
+                (work / 'paths.txt').write_text('\n'.join(paths) + '\n')
+                run([*base, '-l', work / 'paths.txt', '-t', HERE / 'templates'], 900, on_line=jsonl_into(findings))
             params = [e for e in endpoints if '?' in e]
             if active and params:
                 (work / 'dast.txt').write_text('\n'.join(params) + '\n')
                 run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
+            # Nuclei DAST on every operation of the spec too: on the OWASP Benchmark it finds SQL injection
+            # ZAP misses (benchmark/). Only a spec file or an in-scope URL, never sent anywhere else.
+            if active and openapi and 'web' in selected and live:
+                spec = None
+                if Path(openapi).is_file():
+                    spec = scoped_openapi(Path(openapi).read_text(errors='replace'), live[0], allowed)
+                elif origin(openapi) in allowed:
+                    request = urllib.request.Request(openapi, headers={'User-Agent': 'va-scan', **{
+                        n.strip(): v.strip() for n, _, v in (x.partition(':') for x in headers)}})
+                    try:  # no redirects: urllib would carry the auth header to wherever they point
+                        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as r:
+                            spec = scoped_openapi(r.read(20_000_000).decode('utf-8', 'replace'), live[0], allowed)
+                    except OSError:
+                        spec = None
+                if spec:
+                    (work / 'openapi.json').write_text(json.dumps(spec))
+                    run([*base, '-l', work / 'openapi.json', '-im', 'openapi', '-sfv', '-dast'],
+                        max(3600, minutes * 60), on_line=jsonl_into(findings))
+                else:
+                    print('note: Nuclei DAST skipped the OpenAPI spec: it needs OpenAPI 3 JSON with every server '
+                          'on an authorized origin (ZAP still imports it)', file=sys.stderr)
             with atomic_output(out / 'nuclei.jsonl') as stream:
                 stream.writelines(json.dumps(sanitize_nuclei(f)) + '\n' for f in findings)
         ok = stage('nuclei', nuclei) and ok
@@ -692,7 +807,8 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 jobs.append({'type': 'openapi', 'parameters': dict(spec, targetUrl=live[0])})
             jobs.append({'type': 'passiveScan-wait', 'parameters': {'maxDuration': 5}})
             if active:
-                jobs.append({'type': 'activeScan', 'parameters': {'maxScanDurationInMins': 30, 'maxRuleDurationInMins': 3}})
+                jobs.append({'type': 'activeScan', 'parameters': {'maxScanDurationInMins': minutes,
+                                                                   'maxRuleDurationInMins': max(3, minutes // 10)}})
             jobs.append({'type': 'report', 'parameters': {'template': 'traditional-json', 'reportDir': str(out),
                                                           'reportFile': 'zap'}})
             plan = {'env': {'contexts': [{'name': 'target', 'urls': live,
@@ -706,8 +822,11 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 name, _, value = headers[0].partition(':')
                 env = dict(os.environ, ZAP_AUTH_HEADER=name.strip(), ZAP_AUTH_HEADER_VALUE=value.strip(),
                            ZAP_AUTH_HEADER_SITE=split(live[0]).hostname)  # host only: ZAP ignores a value with a port
-            run_tolerant([ZAP_BIN, '-cmd', '-Xmx1536m', '-dir', work / 'zaphome', '-autorun', work / 'zap.yaml'],
-                         2700, out / 'zap.json', env=env)
+            # systemicLimit: ZAP lists a site-wide issue (cookie flags, CSP ...) on only 5 URLs by default; developers
+            # need every affected URL to fix it. The report still shows one row per issue.
+            run_tolerant([ZAP_BIN, '-cmd', '-Xmx1536m', '-dir', work / 'zaphome', '-config', 'alert.systemicLimit=10000',
+                          '-autorun', work / 'zap.yaml'],
+                         minutes * 60 + 900, out / 'zap.json', env=env)
         ok = stage('zap', zap) and ok
 
     tls = sorted({f'{split(u).hostname}:{split(u).port or 443}' for u in live if u.startswith('https://')} |
@@ -775,7 +894,37 @@ def self_test():
         allowed = {origin('https://app.test')}
         assert origin('https://app.test:443/api?q=1') in allowed and origin('http://app.test/x') not in allowed
         assert origin('https://cdn.other.test/app.js') not in allowed and origin('https://app.test:8443/') not in allowed
-        print('self-test: endpoint scope keeps only authorized origins', flush=True)
+        assert directories(['https://app.test/ftp/a/legal.md?x=1']) == {'https://app.test/ftp', 'https://app.test/ftp/a'}
+        api = {'openapi': '3.0.1', 'paths': {'/a': {'get': {}}}}
+        assert scoped_openapi(json.dumps(api), 'https://app.test', allowed)['servers'] == [{'url': 'https://app.test'}]
+        assert scoped_openapi(json.dumps(dict(api, servers=[{'url': '/v1'}])), 'https://app.test',
+                              allowed)['servers'] == [{'url': 'https://app.test/v1'}]
+        for bad in ([{'url': 'https://prod.other.test'}], [{'url': '{scheme}://app.test'}]):
+            assert scoped_openapi(json.dumps(dict(api, servers=bad)), 'https://app.test', allowed) is None
+        nested = dict(api, paths={'/a': {'servers': [{'url': 'http://10.0.0.5'}], 'get': {}}})
+        assert scoped_openapi(json.dumps(nested), 'https://app.test', allowed) is None
+        assert scoped_openapi('openapi: 3.0.1', 'https://app.test', allowed) is None
+        import http.server
+        import threading
+
+        class Redirecting(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header('Location', 'http://127.0.0.1:9/elsewhere')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Redirecting)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:  # the spec fetch carries the auth header: a redirect must stop it, not be followed
+            urllib.request.build_opener(NoRedirect).open(f'http://127.0.0.1:{server.server_port}/spec', timeout=5)
+            raise AssertionError('redirect followed')
+        except urllib.error.HTTPError as e:
+            assert e.code == 302
+        finally:
+            server.shutdown()
+        print('self-test: endpoint scope keeps only authorized origins; spec fetch refuses redirects', flush=True)
 
         # A child ignoring TERM forces escalation to KILL even after its parent
         # exits. A pipe reports the child's PID without creating a raw log.
@@ -813,12 +962,14 @@ def main():
     modes.add_argument('--self-test', action='store_true', help='test secret sanitization and watchdog')
     parser.add_argument('--code', type=Path, help='local source directory')
     parser.add_argument('--out', type=Path, help='empty output directory (default out/<UTC timestamp>)')
-    parser.add_argument('--only', help='comma-separated subset of trivy,grype,secrets,network,web,tls')
+    parser.add_argument('--only', help='comma-separated subset of trivy,grype,secrets,sast,network,web,tls')
     parser.add_argument('--target', action='append', default=[], help='URL or host in authorized scope (repeatable)')
     parser.add_argument('--scope', type=Path, help='file with one target per line (# comments allowed)')
     parser.add_argument('--auth-ref', help='written authorization reference; required for any target')
     parser.add_argument('--active', action='store_true', help='also send attack payloads: ZAP active scan, nuclei DAST')
     parser.add_argument('--openapi', help='OpenAPI/Swagger spec (URL or file) for ZAP to import every API operation')
+    parser.add_argument('--active-minutes', type=int, default=30, metavar='N',
+                        help='time limit for the ZAP active scan (default 30); large apps and APIs need more')
     parser.add_argument('--header', action='append', default=[],
                         help='"Name: value" sent with web requests, e.g. an Authorization bearer token (repeatable)')
     args = parser.parse_args(sys.argv[2:])
@@ -844,6 +995,8 @@ def main():
         # Scans run with -duc / a throwaway ZAP home, so new CVE templates and rules arrive only through here.
         nuclei_ok = record(tools, 'nuclei templates update', lambda: run(['nuclei', '-ut', '-duc', '-silent'], 900))
         zap_ok = record(tools, 'ZAP add-ons update', lambda: run([ZAP_BIN, '-cmd', '-dir', ZAP_CACHE, '-addonupdate'], 900))
+        if not sast_configs():
+            print(f'note: no semgrep rule pack in {SAST_RULES}; see README "SAST rules" (license choice is yours)')
         return 0 if trivy_ok and grype_ok and nuclei_ok and zap_ok else 2
 
     targets = parse_targets(args.target + (args.scope.read_text().splitlines() if args.scope else []))
@@ -855,20 +1008,24 @@ def main():
         raise UsageError('--auth-ref is required: scan only targets you have written permission to test')
     if args.active and not targets:
         raise UsageError('--active needs --target or --scope')
+    if not 5 <= args.active_minutes <= 1440:
+        raise UsageError('--active-minutes expects 5 to 1440')
     if (args.openapi or args.header) and not targets:
         raise UsageError('--openapi and --header need --target or --scope')
     if any(not re.fullmatch(r'[A-Za-z0-9-]+:\s*\S.*', h) for h in args.header):
         raise UsageError('--header expects "Name: value"')
-    default = (LOCAL_STAGES if args.code else set()) | (REMOTE_STAGES if targets else set())
+    local = LOCAL_STAGES if shutil.which('semgrep') and sast_configs() else LOCAL_STAGES - {'sast'}
+    default = (local if args.code else set()) | (REMOTE_STAGES if targets else set())
     selected = default if args.only is None else set(args.only.split(','))
     if not selected or not selected <= LOCAL_STAGES | REMOTE_STAGES:
-        raise UsageError('--only expects trivy,grype,secrets,network,web,tls (comma-separated)')
+        raise UsageError('--only expects trivy,grype,secrets,sast,network,web,tls (comma-separated)')
     if selected & LOCAL_STAGES and args.code is None or selected & REMOTE_STAGES and not targets:
         raise UsageError('--only selects a stage whose input (--code or targets) is missing')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     out = args.out if args.out is not None else HERE / 'out' / stamp
     return scan(args.code.resolve() if args.code else None, out.absolute(), selected, targets,
-                (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header))
+                (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header),
+                args.active_minutes)
 
 
 def interrupted(signum, frame):

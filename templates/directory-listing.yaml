@@ -1,0 +1,34 @@
+id: vascope-directory-listing
+
+info:
+  name: Directory listing enabled
+  author: vascope
+  severity: medium
+  description: |
+    The server returns an automatic index of this directory. File names in it can reveal backups, keys, logs or
+    configuration that should not be public.
+  remediation: |
+    Turn off automatic indexes (Apache "Options -Indexes", nginx "autoindex off", IIS directory browsing,
+    Express serve-index, Tomcat "listings" false) or put the directory behind authentication.
+  classification:
+    cwe-id: CWE-548
+  tags: exposure,listing,vascope
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: regex
+        part: body
+        regex:
+          - '(?i)<title>\s*Index of /'                  # Apache, nginx, lighttpd
+          - '(?i)<title>\s*listing directory /'         # Express serve-index
+          - '(?i)<title>\s*Directory listing for /'     # Python http.server, Jetty
+          - '(?i)<title>\s*Directory Listing For /'     # Tomcat
+          - '(?i)\[To Parent Directory\]'               # IIS
+          - '(?i)<title>\s*[^<]* - /[^<]*</title>[\s\S]*\[To Parent Directory\]'

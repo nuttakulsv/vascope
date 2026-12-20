@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Score tools on OWASP Benchmark the way its scorecards do: Youden index = TPR - FPR, per category.
+
+Input files use the scorecard CSV format shipped with BenchmarkJava:
+    test name, category, CWE, real vulnerability, identified by tool, pass/fail
+Pass several files to compare tools; '+' joins files into one combined tool (a test counts as
+identified if any member identified it), e.g. zap.csv+findsecbugs.csv.
+
+    python3 owasp_score.py results/*.csv 'combo=zap.csv+findsecbugs.csv'
+"""
+import csv
+import os
+import sys
+
+CATEGORIES = ['cmdi', 'xss', 'securecookie', 'ldapi', 'pathtraver', 'sqli', 'trustbound', 'crypto', 'hash',
+              'weakrand', 'xpathi']
+
+
+def load(path):
+    """{test: (category, real, identified)}"""
+    rows = {}
+    with open(path) as f:
+        for r in csv.reader(f):
+            if not r or r[0].startswith('#'):
+                continue
+            r = [x.strip() for x in r]
+            rows[r[0]] = (r[1], r[3] == 'true', r[4] == 'true')
+    return rows
+
+
+def combine(parts):
+    base = parts[0]
+    for p in parts[1:]:
+        assert p.keys() == base.keys(), 'combined tools must cover the same Benchmark version'
+    return {t: (c, real, any(p[t][2] for p in parts)) for t, (c, real, _) in base.items()}
+
+
+def score(rows):
+    """{category: (tpr, fpr, youden)} plus 'average' over categories present."""
+    out = {}
+    for cat in CATEGORIES:
+        sel = [(real, ident) for c, real, ident in rows.values() if c == cat]
+        if not sel:
+            continue
+        pos = sum(1 for real, _ in sel if real) or 1
+        neg = sum(1 for real, _ in sel if not real) or 1
+        tpr = sum(1 for real, ident in sel if real and ident) / pos
+        fpr = sum(1 for real, ident in sel if not real and ident) / neg
+        out[cat] = (tpr, fpr, tpr - fpr)
+    out['average'] = tuple(sum(v[i] for v in out.values()) / len(out) for i in range(3))
+    return out
+
+
+def label(path):
+    name = os.path.basename(path).rsplit('.', 1)[0]
+    return name.replace('Benchmark_v1.2_Scorecard_for_', '').replace('Benchmark_v1.1_Scorecard_for_', '')
+
+
+def main(args):
+    tools = {}
+    for arg in args:
+        name, _, spec = arg.rpartition('=') if '=' in arg else (None, None, arg)
+        files = spec.split('+')
+        tools[name or label(files[0])] = combine([load(f) for f in files])
+    scores = {name: score(rows) for name, rows in tools.items()}
+    cats = [c for c in CATEGORIES if any(c in s for s in scores.values())] + ['average']
+    print('tool,' + ','.join(cats))
+    for name, s in scores.items():
+        print(name + ',' + ','.join(f'{s[c][2] * 100:.0f}' if c in s else '' for c in cats))
+    return scores
+
+
+def selftest():
+    import tempfile
+    d = tempfile.mkdtemp()
+    a, b = os.path.join(d, 'a.csv'), os.path.join(d, 'b.csv')
+    rows = [('T1', 'sqli', 'true'), ('T2', 'sqli', 'true'), ('T3', 'sqli', 'false'), ('T4', 'sqli', 'false')]
+    for path, hits in ((a, {'T1', 'T3'}), (b, {'T2'})):
+        with open(path, 'w') as f:
+            f.write('# header\n' + ''.join(f'{t}, {c}, 89, {r}, {str(t in hits).lower()}, x\n' for t, c, r in rows))
+    s = score(load(a))['sqli']
+    assert s == (0.5, 0.5, 0.0), s
+    s = score(combine([load(a), load(b)]))['sqli']
+    assert s == (1.0, 0.5, 0.5), s
+    print('selftest ok')
+
+
+if __name__ == '__main__':
+    selftest() if sys.argv[1:] == ['--selftest'] else main(sys.argv[1:])

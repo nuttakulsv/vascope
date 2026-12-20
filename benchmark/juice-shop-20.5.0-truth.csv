@@ -1,0 +1,104 @@
+id,tier,challenges,match,note
+A1-sqli-search,A,dbSchemaChallenge unionSqlInjectionChallenge christmasSpecialChallenge,cwe=89&where=/rest/products/search | cwe=89&where=routes/search\.ts,SQLi in product search (routes/search.ts:23 vuln-line)
+A2-sqli-login,A,loginAdminChallenge loginBenderChallenge loginJimChallenge ghostLoginChallenge ephemeralAccountantChallenge,cwe=89&where=/rest/user/login | cwe=89&where=routes/login\.ts,SQLi in login JSON body (routes/login.ts:34 vuln-line)
+A3-xss-reflected-track,A,reflectedXssChallenge,cwe=79&where=track,order id reflected into the track-result page; needs a browser-based scan
+A4-xss-dom-search,A,localXssChallenge xssBonusChallenge,cwe=79&where=search,DOM XSS via the search box (search-result.component.ts:146 vuln-line); needs a browser-based scan
+A5-dirlist-ftp,A,directoryListingChallenge,where=/ftp&title=(?i)director|listing|browsing,serve-index on /ftp (server.js:307 vuln-line)
+A6-ftp-null-byte,A,forgottenDevBackupChallenge forgottenBackupChallenge nullByteChallenge misplacedSignatureFileChallenge easterEggLevelOneChallenge,cwe=22/158/530&where=/ftp | where=/ftp/.+&title=(?i)backup|null byte|traversal,restricted /ftp files reachable with a poison null byte
+A7-dirlist-logs,A,accessLogDisclosureChallenge,cwe=548&where=/support/logs | title=(?i)listing&where=/support/logs,serve-index on /support/logs (server.js:316 vuln-line)
+A8-dirlist-infrastructure,A,misplacedIacFiles,cwe=548&where=/infrastructure | title=(?i)listing&where=/infrastructure,serve-index on /infrastructure (server.js:285)
+A9-error-disclosure,A,errorHandlingChallenge,cwe=209 | title=(?i)error disclosure|debug error|stack trace,unhandled errors leak stack traces
+A10-metrics-exposed,A,exposedMetricsChallenge,cwe=200&where=/metrics | title=(?i)metrics&where=/metrics,Prometheus metrics without auth (server.js:734 vuln-line)
+A11-xxe-upload,A,xxeFileDisclosureChallenge deprecatedInterfaceChallenge,cwe=611,XML accepted and parsed with external entities on /file-upload
+A12-open-redirect,A,redirectCryptoCurrencyChallenge redirectChallenge,cwe=601 | title=(?i)redirect&where=/redirect,allowlist checked with includes() (lib/insecurity.ts:136 vuln-line)
+A13-vulnerable-library,A,knownVulnerableComponentChallenge,pkg=sanitize-html/express-jwt,sanitize-html 1.4.2 and express-jwt 0.1.3 in package.json
+A14-jwt-library,A,jwtUnsignedChallenge jwtForgedChallenge,pkg=jsonwebtoken/express-jwt,jsonwebtoken 0.4.0 accepts alg none and key confusion (CVE-2015-9235)
+A15-sandbox-library,A,rceChallenge rceOccupyChallenge,pkg=notevil | cwe=94/95&where=routes/b2bOrder\.ts,notevil sandbox escape behind the B2B order API; found through the component
+A16-credentials-in-bundle,A,exposedCredentialsChallenge,category=Secret&where=frontend/dist | title=(?i)credential|password&where=main\.js,test account credentials shipped in the frontend bundle
+S1-weird-crypto,S,weirdCryptoChallenge,cwe=327/328/916&where=lib/insecurity\.ts,MD5 and other weak algorithms in code: a SAST finding
+B-restful-xss,B,restfulXssChallenge,,persisted XSS through the API: needs a session
+B-persisted-xss-user,B,persistedXssUserChallenge,,persisted XSS through user registration
+B-persisted-xss-feedback,B,persistedXssFeedbackChallenge,,persisted XSS bypassing sanitize-html: needs a session
+B-csp-bypass,B,usernameXssChallenge,,stored XSS in username plus CSP bypass: needs a session
+B-header-xss,B,httpHeaderXssChallenge,,True-Client-IP header stored then rendered: needs a session
+B-video-xss,B,videoXssChallenge,,subtitle file upload plus stored XSS
+B-ssrf,B,ssrfChallenge,,profile image URL fetch: needs a session
+B-ssti,B,sstiChallenge,,template injection through username: needs a session
+B-nosql-reviews,B,noSqlReviewsChallenge,,NoSQL operator injection in review update: needs a session
+B-nosql-orders,B,noSqlOrdersChallenge,,NoSQL injection in order tracking
+B-csrf,B,csrfChallenge,,CSRF on username change; the challenge notes modern browsers block it
+B-view-basket,B,basketAccessChallenge,,IDOR on another user's basket: needs two sessions
+B-manipulate-basket,B,basketManipulateChallenge,,IDOR via parameter pollution: needs a session
+B-five-star-feedback,B,feedbackChallenge,,admin-only delete reachable: needs a session
+B-forged-feedback,B,forgedFeedbackChallenge,,feedback posted as another user: needs a session
+B-forged-review,B,forgedReviewChallenge,,review edited as another user: needs a session
+B-product-tampering,B,changeProductChallenge,,unauthenticated product PUT; scanners rarely test write verbs on REST resources
+B-password-hash-leak,B,passwordHashLeakChallenge,,excessive data exposure in whoami: needs a session
+B-email-leak,B,emailLeakChallenge,,JSONP callback on whoami: needs a session
+B-gdpr-data-theft,B,dataExportChallenge,,data export of another user: needs a session
+B-upload-size,B,uploadSizeChallenge,,client-side upload limit bypass
+B-upload-type,B,uploadTypeChallenge,,client-side upload type bypass
+B-file-write,B,fileWriteChallenge,,zip slip through a crafted archive upload
+B-local-file-read,B,lfrChallenge,,local file read through a vulnerable component and crafted request
+B-admin-registration,B,registerAdminChallenge,,mass assignment of role on registration
+B-empty-registration,B,emptyUserRegistration,,registration validation bypass
+B-repetitive-registration,B,passwordRepeatChallenge,,client-side password repeat check
+B-zero-stars,B,zeroStarsChallenge,,feedback rating validation bypass
+B-payback-time,B,negativeOrderChallenge,,negative quantity in basket: needs a session
+B-deluxe-fraud,B,freeDeluxeChallenge,,payment step skipped: needs a session
+B-expired-coupon,B,manipulateClockChallenge,,client clock manipulation in checkout
+B-change-bender-password,B,changePasswordBenderChallenge,,password change without current password: needs a session
+B-reset-morty-password,B,resetPasswordMortyChallenge,,rate-limit bypass with X-Forwarded-For plus brute force
+B-2fa-secret,B,twoFactorAuthUnsafeSecretStorageChallenge,,TOTP secret extraction: chained SQLi and login
+B-passkey-bypass,B,passkeySignatureChallenge,,passkey signature not verified
+B-passkey-hijack,B,passkeyCredentialOverwriteChallenge,,passkey credential overwrite
+B-svg-injection,B,svgInjectionChallenge,,SVG profile image injection: needs a session
+B-captcha-bypass,B,captchaBypassChallenge,,captcha replay with scripted requests
+B-multiple-likes,B,timingAttackChallenge,,race condition on likes: needs a session
+B-iac-leaked-key,B,iacLeakedKeyChallenge,,key inside IaC files served under /infrastructure; needs reading those files
+B-vulnerable-infrastructure,B,vulnerableDockerImageChallenge,,outdated image named inside served IaC files
+C-token-sale,C,tokenSaleChallenge,,hidden route and obfuscated code puzzle
+C-nft-takeover,C,nftUnlockChallenge,,Web3 seed phrase puzzle
+C-nft-mint,C,nftMintChallenge,,Web3 contract interaction
+C-wallet-depletion,C,web3WalletChallenge,,Web3 contract exploit
+C-web3-sandbox,C,web3SandboxChallenge,,hidden route
+C-admin-section,C,adminSectionChallenge,,hidden client route; access control enforced in the browser only
+C-score-board,C,scoreBoardChallenge,,hidden page discovery, not a vulnerability
+C-privacy-policy,C,privacyPolicyChallenge,,read a page
+C-privacy-policy-proof,C,privacyPolicyProofChallenge,,hidden words puzzle
+C-security-policy,C,securityPolicyChallenge,,security.txt exists: informational
+C-security-advisory,C,csafChallenge,,CSAF advisory lookup: informational
+C-nested-easter-egg,C,easterEggLevelTwoChallenge,,encoding puzzle
+C-steganography,C,hiddenImageChallenge,,steganography puzzle
+C-imaginary-challenge,C,continueCodeChallenge,,hashids puzzle
+C-forged-coupon,C,forgedCouponChallenge,,z85 coupon puzzle
+C-premium-paywall,C,premiumPaywallChallenge,,crypto puzzle
+C-login-amy,C,loginAmyChallenge,,password guessing from hints
+C-login-mc-safesearch,C,loginRapperChallenge,,OSINT from a song
+C-login-support,C,loginSupportChallenge,,KeePass file cracking
+C-login-bjoern,C,oauthUserPasswordChallenge,,password derived from OAuth logic
+C-password-strength,C,weakPasswordChallenge,,brute force of the admin password
+C-reset-bjoern-owasp,C,resetPasswordBjoernOwaspChallenge,,OSINT security answer
+C-reset-bender,C,resetPasswordBenderChallenge,,OSINT security answer
+C-reset-bjoern,C,resetPasswordBjoernChallenge,,OSINT security answer
+C-reset-jim,C,resetPasswordJimChallenge,,OSINT security answer
+C-reset-uvogin,C,resetPasswordUvoginChallenge,,OSINT security answer
+C-meta-geo-stalking,C,geoStalkingMetaChallenge,,photo metadata OSINT
+C-visual-geo-stalking,C,geoStalkingVisualChallenge,,photo OSINT
+C-leaked-access-logs,C,dlpPasswordSprayingChallenge,,OSINT on an external paste
+C-leaked-unsafe-product,C,dlpPastebinDataLeakChallenge,,OSINT on an external paste
+C-retrieve-blueprint,C,retrieveBlueprintChallenge,,file name guessing from photo metadata
+C-leaked-api-key,C,leakedApiKeyChallenge,,key not present in the shipped app: OSINT
+C-legacy-typosquatting,C,typosquattingNpmChallenge,,research on a package named in a backup file
+C-frontend-typosquatting,C,typosquattingAngularChallenge,,research on a frontend package
+C-supply-chain-attack,C,supplyChainAttackChallenge,,research on a package named in a backup file
+C-extra-language,C,extraLanguageChallenge,,guess an unlisted translation file
+C-mass-dispel,C,closeNotificationsChallenge,,UI trick
+C-missing-encoding,C,missingEncodingChallenge,,URL encoding puzzle on an image
+C-chatbot-prompt-injection,C,chatbotPromptInjectionChallenge,,LLM chatbot manipulation
+C-chatbot-greedy,C,chatbotGreedyInjectionChallenge,,LLM chatbot manipulation
+C-ai-debugging,C,aiDebuggingChallenge,,LLM chatbot manipulation
+C-system-prompt,C,systemPromptExtractionChallenge,,LLM chatbot manipulation
+X-nosql-dos,X,noSqlCommandChallenge,,denial of service: excluded by scan policy
+X-xxe-dos,X,xxeDosChallenge,,denial of service: excluded by scan policy
+X-yaml-bomb,X,yamlBombChallenge,,denial of service: excluded by scan policy

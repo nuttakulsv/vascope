@@ -16,6 +16,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 ## Highlights
 
 - **Two tools per category.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP ⇄ Nuclei for web and APIs. A finding seen by both is marked *confirmed*; a finding seen by one is marked *needs review*, so reviewers know where to spend their time.
+- **Measured, not claimed.** Detection rates on OWASP Benchmark and OWASP Juice Shop are published with the scripts that produce them, next to the published numbers for commercial tools: see [BENCHMARK.md](BENCHMARK.md). Tools that did not improve the measured result were left out.
 - **Ranked by what attackers actually use.** Every CVE gets its CVSS score, its [EPSS](https://www.first.org/epss/) exploit probability and a [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) flag. CISA KEV entries sort to the top, followed by severity, then EPSS.
 - **Single-page apps and APIs are covered too.** Routes are pulled out of JavaScript bundles, including template literals, and fed to ZAP. An OpenAPI or Swagger spec (`--openapi`) gives ZAP every documented operation, and `--header` scans behind a login.
 - **Safe by default.**
@@ -39,7 +40,8 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 | Dependencies (npm, pnpm, yarn, Maven, Gradle, PyPI, Go, jars, …) | Trivy | Grype (on a Syft SBOM) | CVE/GHSA, installed and fixed version, CVSS, EPSS, KEV |
 | Leaked secrets | Gitleaks | TruffleHog | rule, file and line, never the secret itself |
 | Infrastructure as code (Dockerfile, Kubernetes, Terraform) | Trivy | – | misconfiguration ID, file, fix |
-| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure and misconfiguration templates; DAST with `--active`) | CWE, URL, parameter, evidence |
+| Your own source code (SAST) | Semgrep CE with a rule pack you choose (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
+| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; DAST on crawled URLs and on every OpenAPI operation with `--active`) | CWE, URL, parameter, evidence |
 | Network | naabu + Nmap (service versions) | Nuclei network templates | open ports and services, exposed products |
 | TLS | testssl.sh | – | protocol, cipher and certificate issues |
 
@@ -65,7 +67,7 @@ open out/*/report.xlsx
 ## Usage
 
 ```bash
-# Source code: dependencies (lock files and installed packages), IaC config, secrets
+# Source code: dependencies (lock files and installed packages), IaC config, secrets, SAST
 ./scan.sh --code ./app
 
 # A running site: discovery, ports and services, crawl, Nuclei, ZAP passive scan, TLS
@@ -92,9 +94,10 @@ open out/*/report.xlsx
 | `--target URL` / `--scope FILE` | hosts or URLs in scope (repeatable / one per line) |
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
 | `--active` | also send attack payloads (ZAP active scan, Nuclei DAST) |
-| `--openapi URL\|FILE` | import every operation of an OpenAPI/Swagger spec into ZAP |
+| `--active-minutes N` | time limit for the ZAP active scan (default 30); large apps and APIs need more |
+| `--openapi URL\|FILE` | import every operation of an OpenAPI/Swagger spec into ZAP; with `--active`, Nuclei DAST also tests every operation of an OpenAPI 3 JSON spec whose servers are all in scope |
 | `--header "Name: value"` | send a header (such as a bearer token or cookie) to the authorized sites only; kept off the command line and out of every output |
-| `--only LIST` | subset of `trivy,grype,secrets,network,web,tls` |
+| `--only LIST` | subset of `trivy,grype,secrets,sast,network,web,tls` |
 | `--out DIR` | empty output folder (default `out/<UTC time>`) |
 | `--check` / `--update` / `--self-test` | tool check, database refresh, built-in safety tests |
 
@@ -118,17 +121,32 @@ Exit code: `0` complete, `2` finished with a stage that failed or timed out (the
 
 Download a real one: **[docs/sample-report.xlsx](docs/sample-report.xlsx)**. It comes from a scan of OWASP Juice Shop, an application built to be insecure.
 
-## Benchmark: OWASP Juice Shop 20.5.0
+## Benchmarks
 
-One run on a laptop (Apple silicon, 8 GB RAM, about 30 minutes). Command: `--code` on the release, plus `--target http://127.0.0.1:3000 --active`.
+Measured against known answers, next to published numbers for commercial tools. Every figure can be rebuilt
+with the scripts in `benchmark/`. Method, per-category tables and caveats: **[BENCHMARK.md](BENCHMARK.md)**.
+
+| Test | VAScope | Published reference |
+|---|---|---|
+| OWASP Benchmark, source code (SAST, Youden index) | **44** | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026: Snyk Code 72, CodeQL 62 |
+| OWASP Benchmark, running app (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
+| OWASP Juice Shop 20.5.0, vulnerabilities a scanner should find | **10 of 16** | no single tool inside VAScope finds more than 4 |
+
+Where it is strong and where it is not:
+- **SQL injection:** ZAP and Nuclei together find 88% of the Benchmark's SQL injection tests; Burp Suite Pro found 69% in a 2024 study.
+- **Weak crypto, hashing and randomness in code:** found with no false positives.
+- **Injection flaws in code:** the SAST engine flags most sinks whether or not user input reaches them.
+- **LDAP and XPath injection over HTTP:** nothing found.
+
+Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 42 minutes on a laptop (Apple silicon, 8 GB RAM):
 
 | | Result |
 |---|---|
-| Findings | 277 (Critical 17, High 69, Medium 162, Low 11, Info 18) |
-| Dependencies | 117 unique; Trivy 116, Grype 113, **111 confirmed by both** after CVE ⇄ GHSA alias matching |
-| Web | Known SQL injection in `/rest/products/search?q=` found by **both** ZAP (High) and Nuclei DAST (Critical) |
-| Endpoints tested | 208, most of them pulled from the Angular bundle, which a plain crawler cannot see |
-| Secrets | 109 (Juice Shop ships deliberate keys and JWTs), none written to disk in clear |
+| Dependencies | 117 unique; Trivy 116, Grype 112, **111 confirmed by both** after CVE ⇄ GHSA alias matching |
+| Code (SAST) | 53 findings, including both SQL injections at the exact lines Juice Shop marks as vulnerable |
+| Web | SQL injection in `/rest/products/search?q=` found by ZAP, Nuclei DAST and SAST; directory listing on `/ftp`; metrics without auth |
+| Endpoints tested | 165, most of them pulled from the Angular bundle, which a plain crawler cannot see |
+| Secrets | 143 (Juice Shop ships deliberate keys and JWTs), none written to disk in clear |
 | IaC | 24 Terraform misconfigurations from its `codefixes/` exercises |
 
 ## Framework coverage
@@ -140,6 +158,25 @@ One run on a laptop (Apple silicon, 8 GB RAM, about 30 minutes). Command: `--cod
 | Spring Boot (Java) | ✅ built jar/war (most complete), `pom.xml`, Gradle lock files | ✅ | ✅ with `--openapi` (`/v3/api-docs`); about 100 Spring templates incl. Actuator exposure and Spring4Shell |
 
 **For Java, scan the built artifact** (`target/*.jar` or the container image). A fat jar contains every transitive dependency; `pom.xml` alone lists only direct ones.
+
+## SAST rules
+
+Semgrep CE (the engine, LGPL-2.1) ships without rules, and VAScope ships none. You pick a rule pack and put
+it in `cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. The SAST stage runs whenever `semgrep` and
+a rule pack are present.
+
+| Rule pack | License | Use it for |
+|---|---|---|
+| [opengrep-rules](https://github.com/opengrep/opengrep-rules) (measured in [BENCHMARK.md](BENCHMARK.md)) | LGPL-2.1 **with the Commons Clause** | internal and non-commercial use. The Commons Clause forbids selling a product or service whose value comes substantially from the rules: ask your lawyer before using it in paid assessments |
+| [Semgrep registry rules](https://github.com/semgrep/semgrep-rules) | Semgrep Rules License v1.0 | internal use only; no redistribution and no use in a service for others |
+| Rules you write yourself | yours | anything |
+
+```bash
+git clone --depth 1 https://github.com/opengrep/opengrep-rules cache/opengrep-rules   # after reading its license
+./scan.sh --check    # shows "semgrep: <version> (rules opengrep-rules)"
+```
+
+The report keeps the rule, CWE, file and line; the matched source lines are never copied.
 
 ## Keeping up with new CVEs
 
@@ -165,16 +202,15 @@ A report is correct for the day it was produced. To know when a *new* CVE hits a
 
 | Area | VAScope | Commercial reference | Honest gap |
 |---|---|---|---|
-| Dependencies | Trivy + Grype, cross-checked | Snyk, Black Duck | about even: the same advisory sources |
-| Web and API | ZAP + Nuclei, JS routes, OpenAPI, auth header | Burp Suite Pro, Invicti | no multi-step login flows or business-logic testing yet |
+| Dependencies | Trivy + Grype, cross-checked | Snyk, Black Duck | public advisories only; they add advisories from their own research |
+| Source code | Semgrep CE + a rule pack you choose (OWASP Benchmark 44) | Snyk Code, Checkmarx, CodeQL | ahead of the 2016 commercial scorecards (17 to 33), behind current leaders (Snyk Code 72, vendor-run); weak on injection data flow |
+| Web and API | ZAP + Nuclei, JS routes, OpenAPI, auth header (OWASP Benchmark 30.4) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no LDAP/XPath injection, weaker path traversal, no browser crawl, no multi-step login flows or business-logic testing yet |
 | Network | Nmap + Nuclei | Nessus, Qualys | no credentialed host checks yet; fewer service CVE checks |
 | Secrets | Gitleaks + TruffleHog | GitGuardian | no live key validation (kept off so a scan never contacts third parties) |
 | Reporting | Excel with evidence, prioritization, review status | built-in report designers | one format (xlsx) |
 
 ## Roadmap
 
-- Benchmark suite with ground truth (Juice Shop challenge list, OWASP Benchmark) and published detection rates
-- SAST with Opengrep for flaws in your own code
 - Credentialed network scanning with Greenbone/OpenVAS
 - Scripted login flows for ZAP, beyond a static header
 - Faster Nuclei runs by selecting templates from detected technology
@@ -191,3 +227,4 @@ The VAScope code (`scan.sh`, `report.py`) is under the [MIT License](LICENSE). E
 
 - TruffleHog is AGPL-3.0.
 - Nmap is under the NPSL. Embedding it in a commercial product needs an OEM license.
+- The SAST rule pack is a separate choice with its own license; see [SAST rules](#sast-rules).

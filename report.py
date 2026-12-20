@@ -22,7 +22,7 @@ CACHE = os.path.join(HERE, 'cache')
 SEV = ['Critical', 'High', 'Medium', 'Low', 'Info']
 SEV_MAP = {'critical': 'Critical', 'high': 'High', 'medium': 'Medium', 'moderate': 'Medium',
            'low': 'Low', 'negligible': 'Info', 'info': 'Info', 'unknown': 'Info'}
-CATS = ['Web', 'Network', 'Dependency', 'Secret', 'TLS', 'Config']
+CATS = ['Web', 'Network', 'Dependency', 'Code', 'Secret', 'TLS', 'Config']
 # nuclei DAST templates often carry tags but no CWE; without one they cannot corroborate ZAP's CWE
 TAG_CWE = {'sqli': 'CWE-89', 'xss': 'CWE-79', 'ssrf': 'CWE-918', 'lfi': 'CWE-22', 'ssti': 'CWE-1336',
            'redirect': 'CWE-601', 'xxe': 'CWE-611', 'crlf': 'CWE-93', 'cmdi': 'CWE-78'}
@@ -217,6 +217,25 @@ def load_testssl(F, path, root):
                   refs=['https://ssl-config.mozilla.org/'])
 
 
+SAST_SEV = {'ERROR': 'High', 'WARNING': 'Medium', 'INFO': 'Low'}
+
+
+def cwe_ids(values):
+    return {f'CWE-{m}' for v in values for m in re.findall(r'CWE-?(\d+)', str(v), re.I)}
+
+
+def load_semgrep(F, path, root):
+    for r in json.load(open(path)).get('results', []):
+        rule, f, line = r['check_id'], relpath(r['path'], root), r['line']
+        cwe = cwe_ids(r.get('cwe') or [])
+        F.add(('Code', f, line, tuple(sorted(cwe)) or rule), 'semgrep', category='Code',
+              title=r.get('message') or rule.rsplit('.', 1)[-1], severity=SAST_SEV.get(r.get('severity'), 'Low'),
+              asset=f'{f}:{line}', evidence=f'semgrep: {rule}', cwe=cwe, refs=r.get('references') or [],
+              locs={f'{f}:{line}'},
+              description='พบรูปแบบโค้ดที่เสี่ยงจากการวิเคราะห์ source code (SAST) ต้องให้นักพัฒนาตรวจว่าข้อมูลจากผู้ใช้ไปถึงจุดนี้ได้จริง',
+              fix='แก้ตามแนวทางของ CWE ที่ระบุ เช่น ใช้ parameterized query, encode output, ใช้อัลกอริทึมที่ปลอดภัย')
+
+
 def load_nmap(F, path, root):
     for h in ET.parse(path).getroot().iter('host'):
         hn = h.find('hostnames/hostname')
@@ -235,7 +254,7 @@ def load_nmap(F, path, root):
 
 LOADERS = [('trivy.json', load_trivy), ('grype.json', load_grype), ('nuclei.jsonl', load_nuclei),
            ('zap.json', load_zap), ('gitleaks.json', load_gitleaks), ('trufflehog.jsonl', load_trufflehog),
-           ('testssl.json', load_testssl), ('nmap.xml', load_nmap)]
+           ('testssl.json', load_testssl), ('nmap.xml', load_nmap), ('semgrep.json', load_semgrep)]
 
 
 # ---------- EPSS + CISA KEV: whole feeds, cached a day, so client CVE lists never leave this machine ----------
@@ -494,6 +513,9 @@ def selftest():
     zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'SQL Injection', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
     w('zap.json', zap)
+    w('semgrep.json', {'results': [
+        {'check_id': 'java.sqli', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR', 'message': 'SQLi',
+         'cwe': ['CWE-89: SQL Injection'], 'references': []}]})
     w('testssl.json', [{'id': 'TLS1', 'ip': 'x.test/10.0.0.1', 'port': '443', 'severity': 'HIGH',
                         'finding': '=HYPERLINK("http://evil.test","x")'}])
     w('meta.json', {'code_path': '/src'})
@@ -505,7 +527,10 @@ def selftest():
     assert len(sec) == 1 and sec[0]['severity'] == 'High' and sec[0]['asset'] == 'app.js:3', sec
     csp = [r for r in rows if r['category'] == 'Web' and 'zap' in r['tools']]
     assert csp[0]['asset'] == 'x.test:443' and csp[0]['seen'] == {'zap', 'nuclei'}, csp
-    assert all(r['seen'] == {'zap', 'nuclei'} for r in rows if 'CWE-89' in r['cwe']), 'SQLi tag did not corroborate'
+    assert all(r['seen'] == {'zap', 'nuclei'} for r in rows if 'CWE-89' in r['cwe'] and r['category'] == 'Web'), \
+        'SQLi tag did not corroborate'
+    code = [r for r in rows if r['category'] == 'Code']
+    assert len(code) == 1 and code[0]['asset'] == 'A.java:7' and code[0]['severity'] == 'High', code
     from openpyxl import load_workbook
     assert not [c.coordinate for row in load_workbook(path)[FS].iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'
