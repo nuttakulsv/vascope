@@ -836,6 +836,10 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 jobs.append({'type': 'openapi', 'parameters': dict(spec, targetUrl=live[0])})
             jobs.append({'type': 'passiveScan-wait', 'parameters': {'maxDuration': 5}})
             if active:
+                # ZAP leaves headers and cookies out of the active scan by default; apps read input from both
+                # (about half of OWASP Benchmark's tests do), and commercial scanners test them by default
+                jobs.append({'type': 'activeScan-config', 'inputVectors': {
+                    'httpHeaders': {'enabled': True, 'allRequests': True}, 'cookieData': {'enabled': True}}})
                 jobs.append({'type': 'activeScan', 'parameters': {'maxScanDurationInMins': minutes,
                                                                    'maxRuleDurationInMins': max(3, minutes // 10)}})
             jobs.append({'type': 'report', 'parameters': {'template': 'traditional-json', 'reportDir': str(out),

@@ -47,3 +47,19 @@ jobs:
           ./scan.sh --target http://127.0.0.1 --auth-ref x --active-minutes 1 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
           ./scan.sh --target http://127.0.0.1 --auth-ref x --rate 0 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
           echo "guards ok"
+
+  rules:
+    runs-on: ubuntu-latest
+    env:
+      OPENGREP_VERSION: v2.2.0
+      # SHA-256 GitHub publishes for opengrep_linux_x86 in that release; bump both together
+      OPENGREP_SHA256: c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install opengrep (pinned by hash)
+        run: |
+          curl -fsSL -o opengrep "https://github.com/opengrep/opengrep/releases/download/${OPENGREP_VERSION}/opengrep_linux_x86"
+          echo "${OPENGREP_SHA256}  opengrep" | sha256sum -c -
+          chmod 755 opengrep
+      - name: VAScope rule unit tests
+        run: ./opengrep scan --test rules/java
