@@ -210,10 +210,48 @@ teams; a vulnerability that exists only in such a private database is invisible 
   5 IPs) on the same lab hosts is the practical comparison.
 - **Burp Suite Pro, Invicti, Acunetix, AppScan and Qualys WAS on the same targets.** We have no licenses
   for them, and none of them publish OWASP Benchmark DAST scores. The academic numbers above are the best
-  public reference. With a trial license, run it on the same lab and score its export with the same
-  scripts: OWASP's BenchmarkUtils reads Burp, Acunetix, Invicti, AppScan and Qualys reports.
+  public reference. With a trial license, see [Compare a commercial tool yourself](#compare-a-commercial-tool-yourself).
 - **Business logic, multi-step logins and access control** (Juice Shop tiers B and C). This is penetration
   testing work for any tool.
+
+## Compare a commercial tool yourself
+
+Run the commercial tool on the same lab target, export its findings, and score the export with the same
+scripts. [`benchmark/formats.py`](benchmark/formats.py) reads these exports:
+
+| Tool | Export | Score on OWASP Benchmark | Score on Juice Shop | Head-to-head with a VAScope run |
+|---|---|---|---|---|
+| Burp Suite Pro | Target > Site map > Issues > *Report issues* > XML (base64 requests not needed) | ✅ | ✅ | ✅ |
+| Nessus, Nessus Essentials, Tenable | Export > *Nessus* (`.nessus`) | – | – | ✅ network and TLS |
+| CodeQL, Snyk Code, Checkmarx, Veracode, SonarQube, Semgrep Pro | SARIF | ✅ | ✅ | ✅ |
+| Snyk Open Source | `snyk test --all-projects --json` | – | ✅ | ✅ dependencies |
+
+```bash
+# Score the export against the known answers
+python3 benchmark/owasp_results.py bench/BenchmarkJava/expectedresults-1.2.csv burp.xml > burp.csv
+python3 benchmark/owasp_score.py "Burp Suite Pro=burp.csv" "VAScope DAST=dast.csv"
+.venv/bin/python benchmark/truth_score.py burp.xml benchmark/juice-shop-20.5.0-truth.csv
+
+# Head-to-head on any target, including a client system you are authorized to test:
+# found by both, found only by VAScope, found only by the other tool (what VAScope missed)
+.venv/bin/python benchmark/compare.py out/<run> scan.nessus --csv diff.csv
+```
+
+`compare.py` treats two findings as the same issue when they share a package version and advisory
+(dependencies), a file and CWE family (code), or a host:port and CWE family or CVE (web, network, TLS). It
+leaves out Info-level findings, which are inventory rather than vulnerabilities.
+
+How the readers were checked:
+- OWASP BenchmarkUtils ships small real exports in its test suite. The readers give the test cases and CWEs
+  that OWASP's own tests expect for all ten we tried: Burp Suite Pro 2020.2, CodeQL 2.13 (two variants),
+  Snyk Code, Semgrep Pro, Contrast Scan, Mend, PT Application Inspector, PVS-Studio and Datadog SAST.
+- Scoring semgrep's SARIF export of OWASP Benchmark gives 44, the same as its JSON output.
+- Comparing the Juice Shop run with a SARIF export from the same semgrep rules matches 53 of 53 code
+  findings on both sides. A comparison of a tool with itself should show no differences.
+- Two public `.nessus` files load: one with four findings and CVEs, and one that holds only a scan policy.
+
+Before sending anything to a cloud service such as Snyk, check that the system owner allows it: VAScope
+itself never sends a client's dependency list or code anywhere.
 
 ## Rebuild the numbers
 

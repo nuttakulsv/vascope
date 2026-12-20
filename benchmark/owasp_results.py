@@ -6,6 +6,8 @@
     python3 owasp_results.py expectedresults-1.2.csv zap.json      > zap.csv
     python3 owasp_results.py expectedresults-1.2.csv out/<run>/semgrep.json   (VAScope's sanitized output)
     python3 owasp_results.py expectedresults-1.2.csv a.json b.xml  > combined.csv   (any tool counts)
+    python3 owasp_results.py expectedresults-1.2.csv codeql.sarif  > codeql.csv     (any SARIF: Snyk Code, Checkmarx ...)
+    python3 owasp_results.py expectedresults-1.2.csv burp.xml      > burp.csv       (Burp Suite XML export)
 
 A test counts as identified when a finding sits in that test (its source file, class or URL) and carries a
 CWE equivalent to the test's CWE. The equivalence sets below follow the CWE hierarchy; they are written down
@@ -15,7 +17,8 @@ import csv
 import json
 import re
 import sys
-import xml.etree.ElementTree as ET
+
+import formats
 
 EQUIV = {22: {22, 23, 36, 73}, 78: {77, 78}, 79: {79, 80}, 89: {89, 564, 943}, 90: {90}, 327: {326, 327, 696},
          328: {328, 759, 916}, 330: {330, 338}, 501: {501}, 614: {614, 1004}, 643: {643}}
@@ -62,14 +65,24 @@ def spotbugs(root):
         yield (cls.get('classname') if cls is not None else ''), cwes([bug.get('cweid') or pattern_cwe.get(bug.get('type'))])
 
 
+def exported(path):
+    """Burp XML, SARIF and the other formats in formats.py"""
+    found = formats.Collector()
+    formats.load(found, path)
+    for f in found.values():
+        for where in f['locs']:
+            yield where, {int(c.split('-')[1]) for c in f['cwe']}
+
+
 def read(path):
     text = open(path, encoding='utf-8', errors='replace').read()
-    if text.lstrip().startswith('<'):
-        return spotbugs(ET.fromstring(text))
+    if text.lstrip('\ufeff \r\n\t').startswith('<'):
+        root = formats.parse_xml(path)  # refuses entity declarations
+        return spotbugs(root) if root.tag == 'BugCollection' else exported(path)
     if path.endswith('.jsonl'):
         return nuclei(text.splitlines())
-    data = json.loads(text)
-    return zap(data) if 'site' in data else semgrep(data)
+    data = json.loads(text.lstrip('\ufeff'))
+    return zap(data) if 'site' in data else exported(path) if 'runs' in data else semgrep(data)
 
 
 def identified(paths):
@@ -115,6 +128,16 @@ def selftest():
     open(nj, 'w').write(json.dumps({'matched-at': 'https://h/benchmark/sqli-00/BenchmarkTest00001?x=1',
                                     'info': {'tags': ['sqli', 'dast']}}) + '\n')
     assert dict(identified([nj])) == {'BenchmarkTest00001': {89}}
+    sarif = os.path.join(d, 'c.sarif')
+    json.dump({'runs': [{'tool': {'driver': {'name': 'CodeQL', 'rules': [
+        {'id': 'java/weak-cryptographic-algorithm', 'properties': {'tags': ['external/cwe/cwe-327']}}]}},
+        'results': [{'ruleId': 'java/weak-cryptographic-algorithm', 'locations': [{'physicalLocation': {
+            'artifactLocation': {'uri': 'src/main/java/org/owasp/benchmark/testcode/BenchmarkTest00003.java'},
+            'region': {'startLine': 9}}}]}]}]}, open(sarif, 'w'))
+    burp = os.path.join(d, 'b.xml')
+    open(burp, 'w').write('<issues><issue><name>SQL injection</name><host>https://localhost:8443</host>'
+                          '<path>/benchmark/sqli-00/BenchmarkTest00001</path><severity>High</severity></issue></issues>')
+    assert dict(identified([sarif, burp])) == {'BenchmarkTest00003': {327}, 'BenchmarkTest00001': {89}}
     vs = os.path.join(d, 'v.json')
     json.dump({'results': [{'class': 'org.owasp.benchmark.testcode.BenchmarkTest00003', 'cwe': '328'}]}, open(vs, 'w'))
     buf = io.StringIO()

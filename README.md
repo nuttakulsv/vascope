@@ -209,6 +209,11 @@ A report is correct for the day it was produced. To know when a *new* CVE hits a
 | Secrets | Gitleaks + TruffleHog | GitGuardian | no live key validation (kept off so a scan never contacts third parties) |
 | Reporting | Excel with evidence, prioritization, review status | built-in report designers | one format (xlsx) |
 
+Have a commercial license or trial? Score its export with the same scripts, or diff it against a VAScope run
+of the same target (found by both, VAScope only, the other tool only). `benchmark/compare.py` reads Burp
+Suite XML, Nessus `.nessus`, Snyk JSON and SARIF (CodeQL, Snyk Code, Checkmarx, Veracode, SonarQube and
+others): see [Compare a commercial tool yourself](BENCHMARK.md#compare-a-commercial-tool-yourself).
+
 ## Roadmap
 
 - Credentialed network scanning with Greenbone/OpenVAS

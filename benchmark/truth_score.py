@@ -2,6 +2,7 @@
 """Score a VAScope run against a ground-truth file such as juice-shop-20.5.0-truth.csv.
 
     .venv/bin/python benchmark/truth_score.py out/<run> benchmark/juice-shop-20.5.0-truth.csv
+    .venv/bin/python benchmark/truth_score.py burp.xml   benchmark/juice-shop-20.5.0-truth.csv   (another tool's export)
 
 Findings are loaded with report.py's own loaders, so the score reflects exactly what the report shows.
 Match syntax: clauses separated by ' | ' (any clause may match); inside a clause 'key=value' terms joined by
@@ -16,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import report  # noqa: E402
+import formats  # noqa: E402
 
 # A finding counts for a CWE when it carries that CWE or a parent/child in the same family (CWE hierarchy).
 # Written down so every tool is scored by the same rule.
@@ -26,6 +28,10 @@ TIERS = {'A': 'scanner-detectable', 'B': 'needs login or multi-step', 'C': 'not 
 
 
 def findings(out):
+    if os.path.isfile(out):  # Burp, Nessus, SARIF or Snyk export: see formats.py
+        F = report.Findings()
+        formats.load(F, out)
+        return list(F.values())
     meta_path = os.path.join(out, 'meta.json')
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
     F = report.Findings()

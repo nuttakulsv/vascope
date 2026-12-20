@@ -70,6 +70,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
 sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
 
+**เทียบกับเครื่องมือเสียเงินแบบตัวต่อตัว:** ถ้ามี license หรือ trial ของ Burp Suite Pro, Nessus (รวม Nessus Essentials ที่ฟรี 5 IP),
+Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Checkmarx, Veracode, SonarQube) ให้สแกนเป้าหมายเดียวกันแล้วใช้
+`benchmark/compare.py` เทียบกับผลของ VAScope จะได้ว่าอะไรเจอทั้งคู่ อะไร VAScope เจอตัวเดียว และอะไรที่ VAScope พลาด
+ส่วนบนแล็บ OWASP Benchmark และ Juice Shop ให้คะแนนไฟล์ export ด้วยสคริปต์เดียวกับที่ให้คะแนน VAScope ได้เลย
+ขั้นตอนอยู่ใน [BENCHMARK.md](BENCHMARK.md#compare-a-commercial-tool-yourself)
+
 ## ชุดเครื่องมือเต็ม (รวมส่วนที่อยู่ใน roadmap)
 
 | ขั้นตอน | ใช้ (open source) | ทำอะไร | ได้อะไรไปใส่รายงาน | ถ้ามีงบ (เสียเงิน) |

@@ -37,6 +37,8 @@ jobs:
           python benchmark/owasp_results.py --selftest
           python benchmark/owasp_subset.py --selftest
           .venv/bin/python benchmark/truth_score.py --selftest
+          python benchmark/formats.py
+          .venv/bin/python benchmark/compare.py --selftest
       - name: Usage guards
         run: |
           ./scan.sh --target http://127.0.0.1 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
