@@ -36,6 +36,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
 - `--openapi` ให้ ZAP อ่าน Swagger แล้วสแกนทุก endpoint (NestJS `/api-json`, Spring `/v3/api-docs`) และถ้าใส่ `--active` ด้วย nuclei DAST จะยิงทุก operation ของ spec ด้วย (เฉพาะ OpenAPI 3 แบบ JSON ที่ server ทุกตัวอยู่ใน scope ถ้าไม่ใช่จะข้ามไป)
 - `--active-minutes N` กำหนดเวลาของ ZAP active scan (ค่าเริ่มต้น 30 นาที) แอปหรือ API ขนาดใหญ่ควรให้เวลามากขึ้น
+- `--rate N` กำหนดจำนวน request ต่อวินาทีของ nuclei (ค่าเริ่มต้น 50 ช่วง 1 ถึง 1000) เพิ่มค่าได้สำหรับระบบ lab หรือ staging ส่วนระบบ production ของลูกค้าควรใช้ค่าเริ่มต้น เว้นแต่เจ้าของระบบจะอนุญาต
 - `--header` ใช้สแกนส่วนที่ต้อง login โดยส่ง header เฉพาะไปยังเว็บที่ได้รับอนุญาต ค่า token จะไม่อยู่บน command line และไม่ถูกเขียนลงไฟล์ผลใดๆ
 - URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP หรือ nuclei ยิง
 - nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก

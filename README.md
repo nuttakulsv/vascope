@@ -95,6 +95,7 @@ open out/*/report.xlsx
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
 | `--active` | also send attack payloads (ZAP active scan, Nuclei DAST) |
 | `--active-minutes N` | time limit for the ZAP active scan (default 30); large apps and APIs need more |
+| `--rate N` | Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging targets. Keep the default on client production systems unless the owner agrees. |
 | `--openapi URL\|FILE` | import every operation of an OpenAPI/Swagger spec into ZAP; with `--active`, Nuclei DAST also tests every operation of an OpenAPI 3 JSON spec whose servers are all in scope |
 | `--header "Name: value"` | send a header (such as a bearer token or cookie) to the authorized sites only; kept off the command line and out of every output |
 | `--only LIST` | subset of `trivy,grype,secrets,sast,network,web,tls` |

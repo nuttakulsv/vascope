@@ -7,7 +7,12 @@ Pass several files to compare tools; '+' joins files into one combined tool (a t
 identified if any member identified it), e.g. zap.csv+findsecbugs.csv.
 
     python3 owasp_score.py results/*.csv 'combo=zap.csv+findsecbugs.csv'
+    python3 owasp_score.py --split even new-rules.csv      (score only even-numbered tests)
+
+Tuning rules on the tests that score them overfits. Tune with --split even, then report --split odd: tests the
+tuning never saw. A large gap between the two halves means the gain will not carry over to real code.
 """
+import re
 import csv
 import os
 import sys
@@ -56,12 +61,22 @@ def label(path):
     return name.replace('Benchmark_v1.2_Scorecard_for_', '').replace('Benchmark_v1.1_Scorecard_for_', '')
 
 
+def split(rows, half):
+    keep = 0 if half == 'even' else 1
+    return {t: v for t, v in rows.items() if int(re.search(r'\d+', t).group()) % 2 == keep}
+
+
 def main(args):
+    half = None
+    if args[:1] == ['--split']:
+        half, args = args[1], args[2:]
+        assert half in ('even', 'odd'), '--split takes even or odd'
     tools = {}
     for arg in args:
         name, _, spec = arg.rpartition('=') if '=' in arg else (None, None, arg)
         files = spec.split('+')
-        tools[name or label(files[0])] = combine([load(f) for f in files])
+        rows = combine([load(f) for f in files])
+        tools[name or label(files[0])] = split(rows, half) if half else rows
     scores = {name: score(rows) for name, rows in tools.items()}
     cats = [c for c in CATEGORIES if any(c in s for s in scores.values())] + ['average']
     print('tool,' + ','.join(cats))
@@ -82,6 +97,7 @@ def selftest():
     assert s == (0.5, 0.5, 0.0), s
     s = score(combine([load(a), load(b)]))['sqli']
     assert s == (1.0, 0.5, 0.5), s
+    assert set(split(load(a), 'even')) == {'T2', 'T4'} and set(split(load(a), 'odd')) == {'T1', 'T3'}
     print('selftest ok')
 
 

@@ -355,7 +355,16 @@ def scan_json(command, timeout, path, sanitizer):
     write_json(path, sanitizer(parse_json(run(command, timeout))))
 
 
-def record(tools, name, action):
+@contextmanager
+def timed_pass(passes, name):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        passes[name] = round(time.monotonic() - started, 1)
+
+
+def record(tools, name, action, passes=None):
     print(f'{name}: running', flush=True)
     started = time.monotonic()
     status = 'success'
@@ -368,6 +377,8 @@ def record(tools, name, action):
         status, reason = 'failed', 'output processing failed (payload suppressed)'
     duration = round(time.monotonic() - started, 2)
     tools[name] = {'status': status, 'duration_sec': duration}
+    if passes:
+        tools[name]['passes'] = passes
     print(f'{name}: {status} ({duration:.2f}s)' + (f' - {reason}' if reason else ''), flush=True)
     return status == 'success'
 
@@ -472,7 +483,7 @@ def prepare_output(path):
     return path.resolve()
 
 
-def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30):
+def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30, rate=50):
     check_report()
     started = datetime.now().strftime('%Y-%m-%d %H:%M')
     needed = [name for name in SCANNERS if name in selected or
@@ -491,12 +502,12 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
     tools = {name: {'status': 'skipped', 'duration_sec': 0} for name in (*SCANNERS, *(REMOTE if targets else ()))}
     partial = False
 
-    def stage(name, action):
+    def stage(name, action, passes=None):
         if name in unavailable:
             tools[name] = {'status': 'unavailable', 'duration_sec': 0}
             print(f'{name}: unavailable - {unavailable[name]}', flush=True)
             return False
-        return record(tools, name, action)
+        return record(tools, name, action, passes)
 
     if 'trivy' in selected:
         def trivy():
@@ -552,12 +563,13 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
     if targets:
         work = Path(tempfile.mkdtemp(prefix='va-web-'))
         try:
-            partial |= not web_and_network(targets, out, work, selected, active, stage, coverage, openapi, headers, minutes)
+            partial |= not web_and_network(targets, out, work, selected, active, stage, coverage,
+                                          openapi, headers, minutes, rate)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
     meta = {
-        'targets': targets, 'auth_ref': auth_ref, 'active': active, 'coverage': coverage,
+        'targets': targets, 'auth_ref': auth_ref, 'active': active, 'coverage': coverage, 'rate': rate,
         'openapi': openapi, 'authenticated': bool(headers),  # header names/values are deliberately not recorded
         'code_path': str(code) if code else None, 'started': started,
         'finished': datetime.now().strftime('%Y-%m-%d %H:%M'),
@@ -700,7 +712,7 @@ def jsonl_into(items):
     return lambda line: line.strip() and items.append(json.loads(line))
 
 
-def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30):
+def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30, rate=50):
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
     # Header values (tokens) reach katana and nuclei through a 0600 file in the work directory, deleted after
@@ -755,22 +767,27 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
         coverage.update(urls_crawled=len(crawled), endpoints=len(endpoints))
 
     if (selected & {'web', 'network'}) and (live or hostports):
+        nuclei_passes = {}
+
         def nuclei():
             findings = []
-            base = ['nuclei', '-jsonl', '-or', '-ni', '-duc', '-silent', '-rl', '50', '-c', '10', '-bs', '10',
+            base = ['nuclei', '-jsonl', '-or', '-ni', '-duc', '-silent', '-rl', str(rate), '-c', '10', '-bs', '10',
                     '-timeout', '10', '-retries', '1', *h]  # -ni: no OAST callbacks to third-party servers
             (work / 'nuclei.txt').write_text('\n'.join(sorted(set(live) | set(hostports))) + '\n')
-            run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
+            with timed_pass(nuclei_passes, 'main'):
+                run([*base, '-l', work / 'nuclei.txt', '-etags', 'dos,intrusive,fuzz'], 3600, on_line=jsonl_into(findings))
             # VAScope's own templates (directory listings ...) on every discovered URL and parent directory,
             # not only on site roots: that is where listings and stray files live
             paths = sorted(set(live) | set(endpoints) | directories(endpoints))[:2000]
             if paths and (HERE / 'templates').is_dir():
                 (work / 'paths.txt').write_text('\n'.join(paths) + '\n')
-                run([*base, '-l', work / 'paths.txt', '-t', HERE / 'templates'], 900, on_line=jsonl_into(findings))
+                with timed_pass(nuclei_passes, 'paths'):
+                    run([*base, '-l', work / 'paths.txt', '-t', HERE / 'templates'], 900, on_line=jsonl_into(findings))
             params = [e for e in endpoints if '?' in e]
             if active and params:
                 (work / 'dast.txt').write_text('\n'.join(params) + '\n')
-                run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
+                with timed_pass(nuclei_passes, 'dast'):
+                    run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
             # Nuclei DAST on every operation of the spec too: on the OWASP Benchmark it finds SQL injection
             # ZAP misses (benchmark/). Only a spec file or an in-scope URL, never sent anywhere else.
             if active and openapi and 'web' in selected and live:
@@ -787,14 +804,15 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                         spec = None
                 if spec:
                     (work / 'openapi.json').write_text(json.dumps(spec))
-                    run([*base, '-l', work / 'openapi.json', '-im', 'openapi', '-sfv', '-dast'],
-                        max(3600, minutes * 60), on_line=jsonl_into(findings))
+                    with timed_pass(nuclei_passes, 'openapi'):
+                        run([*base, '-l', work / 'openapi.json', '-im', 'openapi', '-sfv', '-dast'],
+                            max(3600, minutes * 60), on_line=jsonl_into(findings))
                 else:
                     print('note: Nuclei DAST skipped the OpenAPI spec: it needs OpenAPI 3 JSON with every server '
                           'on an authorized origin (ZAP still imports it)', file=sys.stderr)
             with atomic_output(out / 'nuclei.jsonl') as stream:
                 stream.writelines(json.dumps(sanitize_nuclei(f)) + '\n' for f in findings)
-        ok = stage('nuclei', nuclei) and ok
+        ok = stage('nuclei', nuclei, nuclei_passes) and ok
 
     if 'web' in selected and live:
         def zap():
@@ -980,6 +998,9 @@ def main():
     parser.add_argument('--openapi', help='OpenAPI/Swagger spec (URL or file) for ZAP to import every API operation')
     parser.add_argument('--active-minutes', type=int, default=30, metavar='N',
                         help='time limit for the ZAP active scan (default 30); large apps and APIs need more')
+    parser.add_argument('--rate', type=int, default=50, metavar='N',
+                        help='Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging '
+                             'targets. Keep the default on client production systems unless the owner agrees.')
     parser.add_argument('--header', action='append', default=[],
                         help='"Name: value" sent with web requests, e.g. an Authorization bearer token (repeatable)')
     args = parser.parse_args(sys.argv[2:])
@@ -1020,6 +1041,8 @@ def main():
         raise UsageError('--active needs --target or --scope')
     if not 5 <= args.active_minutes <= 1440:
         raise UsageError('--active-minutes expects 5 to 1440')
+    if not 1 <= args.rate <= 1000:
+        raise UsageError('--rate expects 1 to 1000')
     if (args.openapi or args.header) and not targets:
         raise UsageError('--openapi and --header need --target or --scope')
     if any(not re.fullmatch(r'[A-Za-z0-9-]+:\s*\S.*', h) for h in args.header):
@@ -1035,7 +1058,7 @@ def main():
     out = args.out if args.out is not None else HERE / 'out' / stamp
     return scan(args.code.resolve() if args.code else None, out.absolute(), selected, targets,
                 (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header),
-                args.active_minutes)
+                args.active_minutes, args.rate)
 
 
 def interrupted(signum, frame):

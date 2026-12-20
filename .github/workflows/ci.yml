@@ -45,4 +45,5 @@ jobs:
           ./scan.sh --code . --active >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
           ./scan.sh --target http://127.0.0.1 --auth-ref x --header 'no colon' >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
           ./scan.sh --target http://127.0.0.1 --auth-ref x --active-minutes 1 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
+          ./scan.sh --target http://127.0.0.1 --auth-ref x --rate 0 >/dev/null 2>&1 && exit 1 || [ $? -eq 1 ]
           echo "guards ok"
