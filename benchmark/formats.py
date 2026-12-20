@@ -12,6 +12,7 @@ and so does any object with those two methods. Standard library only.
 import json
 import re
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 from urllib.parse import urlparse
 
 CWE_RE = re.compile(r'CWE[-_/: ]?0*(\d+)', re.I)
@@ -34,11 +35,15 @@ def name_cwes(*names):
 
 def parse_xml(path):
     """ElementTree never fetches external entities, but expat before 2.4 (macOS's Python 3.9 ships 2.2.8) does not
-    cap entity expansion. Exports need no entities (Burp's DOCTYPE only declares elements), so any are refused."""
+    cap entity expansion. Exports need no entities (Burp's DOCTYPE only declares elements), so a first pass with
+    expat itself, which decodes the file the same way ElementTree will, stops at the first declaration."""
     data = open(path, 'rb').read()
-    first_element = re.search(rb'<[A-Za-z_]', data)
-    if b'<!ENTITY' in data[:first_element.start() if first_element else len(data)]:
+
+    def refuse(*_):
         raise ValueError(f'{path}: XML entity declarations are not accepted')
+    check = expat.ParserCreate()
+    check.EntityDeclHandler = check.UnparsedEntityDeclHandler = refuse
+    check.Parse(data, True)
     return ET.fromstring(data)
 
 
@@ -242,13 +247,17 @@ def selftest():
     assert set(net) == {'Apache 2.4.x < 2.4.60', 'SSL Certificate Cannot Be Trusted'}  # info plugin skipped
     assert net['Apache 2.4.x < 2.4.60']['cve'] == {'CVE-2024-38476'} and net['SSL Certificate Cannot Be Trusted'][
         'category'] == 'TLS'
-    bomb = write('bomb.xml', '<?xml version="1.0"?><!DOCTYPE issues [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]>'
-                 '<issues>&b;</issues>')
-    try:
-        load(F, bomb)
-        raise AssertionError('entity declaration accepted')
-    except ValueError:
-        pass
+    bomb = '<!DOCTYPE issues [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><issues>&b;</issues>'
+    hidden = '<!DOCTYPE issues [<!-- <b --><!ENTITY a "aaaa">]><issues>&a;</issues>'  # '<b' before the entity
+    for name, text, encoding in [('bomb.xml', bomb, 'utf-8'), ('hidden.xml', hidden, 'utf-8'),
+                                 ('utf16.xml', bomb, 'utf-16')]:
+        p = os.path.join(d, name)
+        open(p, 'w', encoding=encoding).write(text)
+        try:
+            load(F, p)
+            raise AssertionError(f'entity declaration accepted: {name}')
+        except ValueError:
+            pass
     dep = [f for f in F.values() if 'snyk' in f['tools']][0]
     assert dep['asset'] == 'jsonwebtoken@0.4.0' and dep['cve'] == {'CVE-2015-9235'}
     print('selftest ok')
