@@ -49,8 +49,11 @@ VASCOPE_RULES = HERE / 'rules'
 SAST_RULES = Path(os.environ.get('VASCOPE_SAST_RULES') or HERE / 'cache' / 'opengrep-rules')
 # opengrep (LGPL-2.1 fork of semgrep, no telemetry) follows taint through functions in the same file: on OWASP
 # Benchmark that takes VAScope's Java rules from 51 to 75 (BENCHMARK.md). semgrep CE is the fallback.
-OPENGREP = (os.environ.get('VASCOPE_OPENGREP') or shutil.which('opengrep') or
-            shutil.which(str(HERE / 'cache' / 'opengrep' / 'opengrep')))
+OPENGREP_OVERRIDE = os.environ.get('VASCOPE_OPENGREP')
+OPENGREP = (shutil.which(OPENGREP_OVERRIDE) if OPENGREP_OVERRIDE else
+            shutil.which('opengrep') or shutil.which(str(HERE / 'cache' / 'opengrep' / 'opengrep')))
+if OPENGREP_OVERRIDE and not OPENGREP:
+    sys.exit(f'error: VASCOPE_OPENGREP={OPENGREP_OVERRIDE} is not an executable file')
 SAST_BIN = OPENGREP or 'semgrep'
 SAST_ENGINE = 'opengrep' if OPENGREP else 'semgrep'
 BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh', 'semgrep': SAST_BIN}

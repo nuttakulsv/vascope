@@ -453,12 +453,15 @@ def write_xlsx(path, rows, meta, info, tools):
     for t in [*tools, *(t for t in ran if t not in tools and t != 'report')]:
         r += 1
         status = ran.get(t, {}).get('status', 'imported')
-        style(ss.cell(r, 1, t))
-        style(ss.cell(r, 2, meta.get('versions', {}).get(t, '-')))
+        version = meta.get('versions', {}).get(t, '-')
+        # the SAST stage keeps the key 'semgrep'; its findings carry the engine that ran ('opengrep 2.2.0 ...')
+        label = 'opengrep' if t == 'semgrep' and str(version).startswith('opengrep') else t
+        style(ss.cell(r, 1, label))
+        style(ss.cell(r, 2, version))
         ss.merge_cells(start_row=r, start_column=2, end_row=r, end_column=wide - 2)
         bad = status not in ('success', 'imported', 'skipped')
         style(ss.cell(r, wide - 1, status), bold=bad, fill='F4B084' if bad else None)
-        style(ss.cell(r, wide, f'=COUNTIF({rng("N")},"*{t}*")'))
+        style(ss.cell(r, wide, f'=COUNTIF({rng("N")},"*{label}*")'))
 
     r += 2
     style(ss.cell(r, 1, 'คำอธิบาย'), bold=True)
@@ -518,12 +521,13 @@ def selftest():
     zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'SQL Injection', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
     w('zap.json', zap)
-    w('semgrep.json', {'results': [
+    w('semgrep.json', {'engine': 'opengrep', 'results': [
         {'check_id': 'java.lang.tainted-sql-string', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR',
          'cwe': ['CWE-89: SQL Injection'], 'references': []}]})
     w('testssl.json', [{'id': 'TLS1', 'ip': 'x.test/10.0.0.1', 'port': '443', 'severity': 'HIGH',
                         'finding': '=HYPERLINK("http://evil.test","x")'}])
-    w('meta.json', {'code_path': '/src'})
+    w('meta.json', {'code_path': '/src', 'versions': {'semgrep': 'opengrep 2.2.0 (rules: VAScope)'},
+                    'tools': {'semgrep': {'status': 'success'}}})
     path, rows = build(d)
     dep = [r for r in rows if r['asset'] == 'a@1.0']
     assert len(dep) == 1 and dep[0]['tools'] == {'trivy', 'grype'} and dep[0]['severity'] == 'Critical', dep
@@ -540,6 +544,8 @@ def selftest():
     from openpyxl import load_workbook
     assert not [c.coordinate for row in load_workbook(path)[FS].iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'
+    summary = {row[0].value: row[-1].value for row in load_workbook(path)['สรุป'].iter_rows() if row[0].value}
+    assert summary.get('opengrep', '').endswith('"*opengrep*")') and 'semgrep' not in summary, 'SAST engine row'
     zf = zipfile.ZipFile(path)
     assert b'SUPERSECRET' not in b''.join(zf.read(n) for n in zf.namelist()), 'raw secret leaked into report'
     print('selftest ok')

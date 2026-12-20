@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 
 class PathTraversalExamples {
@@ -46,5 +47,24 @@ class PathTraversalExamples {
     void download(@PathVariable("filename") String filename) throws Exception {
         // ruleid: vascope-java-path-traversal
         Files.readAllBytes(Path.of(filename));
+    }
+
+    void upload(HttpServletRequest request) throws Exception {
+        Path fixed = Paths.get("/srv/uploads/latest.bin");
+        // ok: vascope-java-path-traversal
+        Files.copy(request.getInputStream(), fixed);
+        java.io.InputStream body = request.getInputStream();
+        // ok: vascope-java-path-traversal
+        Files.copy(body, fixed);
+        // ruleid: vascope-java-path-traversal
+        Files.copy(Paths.get(request.getParameter("from")), fixed);
+        // ruleid: vascope-java-path-traversal
+        Files.copy(body, Paths.get("/srv/uploads", request.getParameter("name")));
+    }
+
+    @GetMapping("/files")
+    String implicit(String name) throws Exception {
+        // ruleid: vascope-java-path-traversal
+        return Files.readString(Paths.get("/srv/uploads", name));
     }
 }

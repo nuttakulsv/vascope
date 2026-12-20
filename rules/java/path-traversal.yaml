@@ -46,6 +46,20 @@ rules:
                 ^(?:org\.springframework\.web\.bind\.annotation\.)?(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody)$
           - focus-metavariable: $INPUT
         exact: true
+      # Spring MVC binds a handler's unannotated String parameter to the request parameter of the same name.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  @$MAPPING
+                  $RET $HANDLER(..., String $INPUT, ...) { ... }
+              - pattern: |
+                  @$MAPPING(...)
+                  $RET $HANDLER(..., String $INPUT, ...) { ... }
+          - metavariable-regex:
+              metavariable: $MAPPING
+              regex: ^(?:org\.springframework\.web\.bind\.annotation\.)?(Request|Get|Post|Put|Delete|Patch)Mapping$
+          - focus-metavariable: $INPUT
+        exact: true
     pattern-sanitizers:
       - pattern-either:
           - pattern: java.lang.Integer.parseInt(...)
@@ -141,7 +155,13 @@ rules:
           - metavariable-regex:
               metavariable: $METHOD
               regex: 
-                ^(newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|readAllBytes|readAllLines|readString|lines|write|writeString|delete|deleteIfExists|createFile|createDirectory|createDirectories|list|walk|find|copy|move|exists|notExists|size|isReadable|isWritable|isDirectory|isRegularFile)$
+                ^(newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|readAllBytes|readAllLines|readString|lines|write|writeString|delete|deleteIfExists|createFile|createDirectory|createDirectories|list|walk|find|move|exists|notExists|size|isReadable|isWritable|isDirectory|isRegularFile)$
+          - focus-metavariable: $DATA
+      # Files.copy(InputStream, Path) writes request bytes to a path: the stream is content, not a path.
+      - patterns:
+          - pattern: java.nio.file.Files.copy($DATA, $TARGET, ...)
+          - pattern-not: java.nio.file.Files.copy((java.io.InputStream $IN), $TARGET, ...)
+          - pattern-not: java.nio.file.Files.copy($OBJ.getInputStream(), $TARGET, ...)
           - focus-metavariable: $DATA
       - patterns:
           - pattern-either:

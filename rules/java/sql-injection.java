@@ -6,6 +6,7 @@ import java.sql.Statement;
 import javax.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
 class SqlInjectionExamples {
@@ -77,5 +78,16 @@ class SqlInjectionExamples {
         String[] names = request.getParameterMap().get("name");
         // ruleid: vascope-java-sql-injection
         statement.execute("DELETE FROM users WHERE name = '" + names[0] + "'");
+    }
+
+    @PostMapping(value = "/search")
+    public java.util.List<?> implicit(String query, int limit, JdbcTemplate jdbc) {
+        // ruleid: vascope-java-sql-injection
+        return jdbc.queryForList("SELECT * FROM items WHERE name = '" + query + "' LIMIT " + limit);
+    }
+
+    java.util.List<?> notAHandler(String query, JdbcTemplate jdbc) {
+        // ok: vascope-java-sql-injection
+        return jdbc.queryForList("SELECT * FROM items WHERE name = '" + query + "'");
     }
 }
