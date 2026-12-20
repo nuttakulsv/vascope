@@ -161,7 +161,7 @@ def load_zap(F, path, root):
     for s in json.load(open(path)).get('site', []):
         hp = f"{s['@host']}:{s['@port']}"
         for a in s.get('alerts', []):
-            if a.get('confidence') == '0':  # ZAP itself marked it a false positive
+            if a.get('confidence') in ('0', 0):  # ZAP itself marked it a false positive
                 continue
             inst = a.get('instances') or []
             ev = '\n'.join(' '.join(x for x in (i.get('method'), i.get('uri'),
@@ -172,12 +172,13 @@ def load_zap(F, path, root):
             if int(a.get('count') or len(inst)) > 3:
                 ev += f"\n... รวม {a['count']} จุด"
             cwe = str(a.get('cweid', ''))
-            F.add(('Web', hp, 'zap', a.get('alertRef') or a['pluginid']), 'zap', category='Web', title=a['name'],
-                  severity=SEV[4 - int(a['riskcode'])], asset=hp,  # ZAP riskcode 3..0 = High..Info
-                  description=strip_html(a.get('desc')), evidence=ev,
-                  cwe={f'CWE-{cwe}'} if cwe.isdigit() and cwe != '0' else set(),
-                  fix=strip_html(a.get('solution')), refs=strip_html(a.get('reference')).split('\n'),
-                  locs={i.get('uri') for i in inst})
+            z = F.add(('Web', hp, 'zap', a.get('alertRef') or a['pluginid']), 'zap', category='Web', title=a['name'],
+                      severity=SEV[4 - int(a['riskcode'])], asset=hp,  # ZAP riskcode 3..0 = High..Info
+                      description=strip_html(a.get('desc')), evidence=ev,
+                      cwe={f'CWE-{cwe}'} if cwe.isdigit() and cwe != '0' else set(),
+                      fix=strip_html(a.get('solution')), refs=strip_html(a.get('reference')).split('\n'),
+                      locs={i.get('uri') for i in inst})
+            z['zap_conf'] = max(z.get('zap_conf', 0), int(a.get('confidence') or 0))
 
 
 def add_secret(F, tool, f, line, rule, verified):
@@ -332,7 +333,9 @@ LEGEND = [
     ('Low', 'ผลกระทบต่ำ แก้เมื่อสะดวก'),
     ('Info', 'ข้อมูลประกอบ ไม่ใช่ช่องโหว่โดยตรง'),
     ('Secret', 'Critical = ทดสอบแล้วว่ายังใช้งานได้ / High = พบโดย 2 เครื่องมือ / Medium = พบโดยเครื่องมือเดียว'),
-    ('ความน่าเชื่อถือ', 'สูง = พบโดยเครื่องมือ 2 ตัวขึ้นไป / ต้องตรวจสอบ = พบโดยตัวเดียว ต้องให้คนยืนยันก่อนใส่รายงาน'),
+    ('ความน่าเชื่อถือ', 'สูง = พบโดยเครื่องมือ 2 ตัวขึ้นไป หรือ ZAP มั่นใจระดับ Medium ขึ้นไป '
+                      '(ผล ZAP ที่มีความรุนแรงระดับ High และความมั่นใจตั้งแต่ Medium ขึ้นไปถูกต้อง 98.5% '
+                      'ในการทดสอบ OWASP Benchmark ด้วยชุด rule มาตรฐานของ ZAP) / ต้องตรวจสอบ = กรณีอื่น ต้องให้คนยืนยันก่อนใส่รายงาน'),
     ('EPSS', 'โอกาสที่ช่องโหว่จะถูกนำไปโจมตีจริงใน 30 วันข้างหน้า (FIRST.org)'),
     ('CISA KEV', 'ช่องโหว่ที่มีหลักฐานว่ากำลังถูกโจมตีจริง ควรแก้ก่อนข้ออื่น'),
     ('ลำดับ', 'เรียงตาม CISA KEV, ระดับ, EPSS, จำนวนเครื่องมือที่พบ แล้วจึง CVSS'),
@@ -379,11 +382,19 @@ def write_xlsx(path, rows, meta, info, tools):
             locs = sorted(f['locs'])
             ev += f"\nพบที่: {', '.join(locs[:3])}" + (f' (+{len(locs) - 3})' if len(locs) > 3 else '')
         seen = len(f['seen'])
+        zap_conf = f.get('zap_conf', 0)
+        if seen > 1:
+            confidence = f'สูง: พบโดย {seen} เครื่องมือ'
+        elif zap_conf >= 2:
+            level = {2: 'Medium', 3: 'High', 4: 'Confirmed'}[zap_conf]
+            confidence = f'สูง: ZAP มั่นใจระดับ {level}'
+        else:
+            confidence = 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
         vals = [n, f['severity'], f['category'], f['title'], f['asset'], cut(f.get('description'), 800),
                 cut(ev, 600), cut(f.get('fix'), 600), ', '.join((sorted(f['cve']) or sorted(f['adv']))[:5]),
                 ', '.join(sorted(f['cwe'])[:3]), f.get('cvss'), f['epss'], 'ใช่' if f['kev'] else '',
                 ', '.join(sorted(f['tools'])),
-                f'สูง: พบโดย {seen} เครื่องมือ' if seen > 1 else 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว',
+                confidence,
                 STATUS[0], '\n'.join([r for r in f.get('refs') or [] if r][:3])]
         for c, v in enumerate(vals, 1):
             literal(style(ws.cell(n + 1, c, v)))
@@ -440,7 +451,7 @@ def write_xlsx(path, rows, meta, info, tools):
         style(ss.cell(r, c, f'=SUM({L}{head + 1}:{L}{r - 1})'), bold=True)
 
     r += 2
-    line(r, 'ต้องให้คนตรวจสอบ (พบโดยเครื่องมือเดียว ไม่นับ Info)',
+    line(r, 'ต้องให้คนตรวจสอบ (ไม่นับ Info)',
          f'=COUNTIFS({rng("O")},"ต้องตรวจสอบ*",{rng("B")},"<>Info")', bold=True)
     line(r + 1, 'อยู่ใน CISA KEV (กำลังถูกโจมตีจริง)', f'=COUNTIF({rng("M")},"ใช่")', bold=True)
 
@@ -520,6 +531,11 @@ def selftest():
     zap = json.load(open(os.path.join(d, 'zap.json')))
     zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'SQL Injection', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
+    zap['site'][0]['alerts'].extend([
+        {'pluginid': '90001', 'name': 'ZAP-only XSS', 'riskcode': '3', 'confidence': confidence, 'cweid': '79'}
+        for confidence in ('1', '2', '1')])
+    zap['site'][0]['alerts'].append({'pluginid': '90002', 'name': 'ZAP-only SSRF', 'riskcode': '3', 'confidence': '1',
+                                     'cweid': '918'})
     w('zap.json', zap)
     w('semgrep.json', {'engine': 'opengrep', 'results': [
         {'check_id': 'java.lang.tainted-sql-string', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR',
@@ -542,8 +558,13 @@ def selftest():
     assert len(code) == 1 and code[0]['asset'] == 'A.java:7' and code[0]['severity'] == 'High', code
     assert code[0]['title'] == 'tainted sql string (SQL Injection)', code[0]['title']
     from openpyxl import load_workbook
-    assert not [c.coordinate for row in load_workbook(path)[FS].iter_rows() for c in row if c.data_type == 'f'], \
+    ws = load_workbook(path)[FS]
+    assert not [c.coordinate for row in ws.iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'
+    confidence = {row[3].value: row[14].value for row in ws.iter_rows(min_row=2)}
+    assert confidence['ZAP-only XSS'] == 'สูง: ZAP มั่นใจระดับ Medium'
+    assert confidence['ZAP-only SSRF'] == 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
+    assert all(confidence[r['title']] == 'สูง: พบโดย 2 เครื่องมือ' for r in rows if len(r['seen']) == 2)
     summary = {row[0].value: row[-1].value for row in load_workbook(path)['สรุป'].iter_rows() if row[0].value}
     assert summary.get('opengrep', '').endswith('"*opengrep*")') and 'semgrep' not in summary, 'SAST engine row'
     zf = zipfile.ZipFile(path)

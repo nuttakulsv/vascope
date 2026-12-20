@@ -117,7 +117,7 @@ Exit code: `0` complete, `2` finished with a stage that failed or timed out (the
 - **Findings:** one row per finding, most urgent first. Severity is colored, filters are on, and the header and key columns stay in view. Columns:
   - Basics: number, severity, category, title, affected asset, description, evidence, remediation
   - Identifiers and scores: CVE/advisory, CWE, CVSS, EPSS, CISA KEV
-  - Review: tools that found it, confidence, and a status dropdown (unconfirmed, confirmed, false positive, fixed, risk accepted)
+  - Review: tools that found it, confidence (high if two or more tools found it or ZAP confidence is Medium or higher, needs review otherwise), and a status dropdown (unconfirmed, confirmed, false positive, fixed, risk accepted)
   - References
 
 Download a real one: **[docs/sample-report.xlsx](docs/sample-report.xlsx)**. It comes from a scan of OWASP Juice Shop, an application built to be insecure.
