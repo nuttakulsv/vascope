@@ -35,6 +35,7 @@ jobs:
         run: |
           python benchmark/owasp_score.py --selftest
           python benchmark/owasp_results.py --selftest
+          python benchmark/owasp_precision.py --selftest
           python benchmark/owasp_subset.py --selftest
           .venv/bin/python benchmark/truth_score.py --selftest
           python benchmark/formats.py
