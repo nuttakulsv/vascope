@@ -5,10 +5,9 @@ commercial tools. Every number here can be rebuilt with the scripts in [`benchma
 
 **Bottom line**
 
-- **Source code (SAST):** on the OWASP Benchmark, VAScope's SAST stage scores **44**. Every commercial SAST
-  tool in OWASP's published scorecards scores between 17 and 33. Newer commercial tools score higher in a
-  vendor-run test (Snyk Code 72, CodeQL 62), so VAScope is ahead of older commercial SAST, not of the
-  current best.
+- **Source code (SAST):** on the OWASP Benchmark, VAScope's SAST stage scores **75**: 77 on the half of the
+  tests its rules were never tuned on. Every commercial SAST tool in OWASP's published scorecards scores
+  between 17 and 33. In a vendor-run test (not checked by us), Snyk Code scored 72 and CodeQL 62.
 - **Running web app (DAST):** ZAP and Nuclei together score 30.4 (informedness over all 2,740 tests).
   A 2024 study on the same measure gave Burp Suite Pro 35.1, ZAP 27.1 and Acunetix 20.3. VAScope finds
   more of the SQL injection tests than Burp did (88% against 69%), at the cost of false positives, and
@@ -51,41 +50,65 @@ Only tier A is scored. A scanner that solves tier B or C is a penetration tester
 
 | Tool | Benchmark version | Score |
 |---|---|---|
-| **VAScope SAST** (Semgrep CE 1.190.0 + opengrep-rules f1d2b56) | 1.2 | **44** |
+| **VAScope SAST** (opengrep 2.2.0 with intra-file taint + VAScope's own Java rules) | 1.2 | **75** |
+| VAScope's Java rules on Semgrep CE 1.190.0 (fallback when opengrep is not installed) | 1.2 | 51 |
+| opengrep 2.2.0 with intra-file taint + opengrep-rules f1d2b56 | 1.2 | 68 |
+| Semgrep CE 1.190.0 + opengrep-rules f1d2b56 (VAScope's previous default) | 1.2 | 44 |
 | FindSecBugs 1.14.0 on SpotBugs, run by us | 1.2 | 36 |
-| VAScope SAST ∪ FindSecBugs (either tool) | 1.2 | 35 |
 | Commercial SAST-01 … SAST-06, OWASP published scorecards (2016, anonymized) | 1.1 | 17, 31, 25, 33, 19, 33 |
 | SonarQube Java plugin 3.14, OWASP published | 1.2 | 33 |
 | FindSecBugs 1.4.6, OWASP published | 1.2 | 39 |
 | Snyk Code / CodeQL 2.27.7 / OpenGrep 1.28.0, vendor-run by Cycode (Dec 2026), not checked by us | 1.2 | 72 / 62 / 50 |
 
-Per category (true-positive rate / false-positive rate → score):
+**Held-out check.** The Java rules (in [`rules/java`](rules/java)) were written and tuned looking only at
+even-numbered test cases. The odd-numbered half was scored once, at the end:
 
-| Category | VAScope SAST | FindSecBugs 1.14 |
+| Half | VAScope SAST | Previous default |
 |---|---|---|
-| Command injection | 93 / 87 → 6 | 100 / 100 → 0 |
-| Cross-site scripting | 82 / 52 → 30 | 100 / 70 → 30 |
+| Even tests (used for tuning) | 71 | 46 |
+| Odd tests (never seen while tuning) | **77** | 42 |
+
+The half nobody tuned on scores higher, not lower, so the gain is not an artefact of fitting the test suite.
+The rules name only standard APIs, such as the Servlet and Spring request accessors, JDBC, `Runtime.exec`,
+JNDI, `javax.xml.xpath` and `java.io`. They contain nothing specific to OWASP Benchmark. Rebuild the split
+with `owasp_score.py --split even|odd`.
+
+Per category, full Benchmark (true-positive rate / false-positive rate → score):
+
+| Category | VAScope SAST | Previous default |
+|---|---|---|
+| Command injection | 91 / 24 → 67 | 93 / 87 → 6 |
+| Cross-site scripting | 89 / 14 → 75 | 82 / 52 → 30 |
 | Insecure cookie | 100 / 0 → 100 | 100 / 0 → 100 |
-| LDAP injection | 96 / 88 → 9 | 100 / 100 → 0 |
-| Path traversal | 90 / 79 → 12 | 100 / 100 → 0 |
-| SQL injection | 93 / 73 → 20 | 100 / 100 → 0 |
-| Trust boundary | 52 / 42 → 10 | 100 / 100 → 0 |
+| LDAP injection | 89 / 22 → 67 | 96 / 88 → 9 |
+| Path traversal | 86 / 30 → 57 | 90 / 79 → 12 |
+| SQL injection | 94 / 26 → 68 | 93 / 73 → 20 |
+| Trust boundary | 87 / 47 → 40 | 52 / 42 → 10 |
 | Weak encryption | 100 / 0 → 100 | 100 / 0 → 100 |
 | Weak hash | 69 / 0 → 69 | 69 / 0 → 69 |
 | Weak random | 100 / 0 → 100 | 100 / 0 → 100 |
-| XPath injection | 93 / 65 → 28 | 100 / 100 → 0 |
+| XPath injection | 93 / 15 → 78 | 93 / 65 → 28 |
 
 What the numbers say:
 
-- **Pattern checks are solved; injection is not.** Weak crypto, weak random and insecure cookies are found
-  with no false positives. For injection, both tools flag most sinks whether or not user input reaches
-  them. Telling them apart takes inter-procedural data-flow analysis, which is where paid engines (and
-  CodeQL) earn their score.
-- **The two Benchmark versions are close enough to compare.** The commercial scorecards are on v1.1
-  (21,041 tests); ours are on v1.2 (2,740 tests). FindSecBugs scored 39 on v1.2 in 2016 and 36 for us
-  now, so the versions do not move scores much.
+- **Data flow across functions is what separates real injection from look-alikes.** Most Benchmark tests pass
+  user input through a helper method in the same file. Semgrep CE analyses one function at a time, so it
+  cannot tell whether the helper returns the input or a constant, and it flags nearly every sink. opengrep's
+  intra-file taint analysis follows the value through the helper. With the same rules, that alone raised
+  the score from 51 to 75. False positives on injection fell from 44–88% to 14–30%, and recall barely
+  moved.
+- **Rule packs matter as much as the engine.** On the same engine, VAScope's taint rules score 75 against
+  68 for opengrep-rules. Running both packs together scores 65, because the other pack's pattern rules bring
+  their false positives back.
+- **Speed.** The SAST stage on the full Benchmark took 33 s, and on Juice Shop 7 s (Semgrep CE: 45 s).
+- **Juice Shop did not regress.** The SAST stage still finds the same 4 of the 16 tier-A vulnerabilities on
+  JavaScript and TypeScript, where opengrep-rules is still used.
+- **Comparison with commercial tools.** 75 is above every published commercial scorecard (17–33) and above
+  the vendor-run numbers for Snyk Code (72) and CodeQL (62). Those vendor-run numbers come from Cycode and
+  were not checked by us; Cycode reports 95 for its own tool. Run a commercial SAST tool on the Benchmark and
+  score its SARIF with the same scripts (see below) for a direct comparison.
 - **FindSecBugs was dropped.** It flags every injection sink it sees, so adding it raised false positives
-  without finding anything Semgrep missed.
+  without finding anything new.
 
 ## Running web app: OWASP Benchmark (DAST)
 
@@ -256,11 +279,13 @@ itself never sends a client's dependency list or code anywhere.
 ## Rebuild the numbers
 
 ```bash
-# OWASP Benchmark: SAST
+# OWASP Benchmark: SAST (install opengrep first, see README "SAST rules"; without it Semgrep CE scores 51)
 git clone https://github.com/OWASP-Benchmark/BenchmarkJava bench/BenchmarkJava
 ./scan.sh --code bench/BenchmarkJava --only sast --out out/owasp-sast
 python3 benchmark/owasp_results.py bench/BenchmarkJava/expectedresults-1.2.csv out/owasp-sast/semgrep.json > sast.csv
 python3 benchmark/owasp_score.py "VAScope SAST=sast.csv" bench/BenchmarkJava/scorecard/*.csv
+python3 benchmark/owasp_score.py --split odd "VAScope SAST=sast.csv"   # the half the rules were not tuned on
+opengrep scan --test rules/java                                          # the rules' own unit tests
 
 # OWASP Benchmark: DAST (app running on https://localhost:8443/benchmark/, see its README)
 python3 benchmark/owasp_subset.py bench/BenchmarkJava/data/openapi.yaml \

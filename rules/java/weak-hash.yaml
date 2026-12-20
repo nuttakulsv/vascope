@@ -1,0 +1,38 @@
+rules:
+  - id: vascope-java-weak-hash
+    languages:
+      - java
+    message: A collision-prone hash algorithm is selected. Use SHA-256 or stronger for integrity and a dedicated 
+      password hashing algorithm for passwords.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-328: Use of Weak Hash'
+      confidence: HIGH
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/328.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: java.security.MessageDigest.getInstance($ALGORITHM, ...)
+              - pattern: org.apache.commons.codec.digest.DigestUtils.getDigest($ALGORITHM)
+              - pattern: new org.apache.commons.codec.digest.DigestUtils($ALGORITHM)
+          - metavariable-comparison:
+              metavariable: $ALGORITHM
+              comparison: re.match("(?i)^(?:md2|md4|md5|sha|sha-?1)$", $ALGORITHM)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.md2(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.md2Hex(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.md5(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.md5Hex(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.sha(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.shaHex(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.sha1(...)
+      - pattern: org.apache.commons.codec.digest.DigestUtils.sha1Hex(...)
+      - pattern: com.google.common.hash.Hashing.md5()
+      - pattern: com.google.common.hash.Hashing.sha1()
+      - pattern: org.apache.commons.codec.digest.DigestUtils.getMd2Digest()
+      - pattern: org.apache.commons.codec.digest.DigestUtils.getMd5Digest()
+      - pattern: org.apache.commons.codec.digest.DigestUtils.getShaDigest()
+      - pattern: org.apache.commons.codec.digest.DigestUtils.getSha1Digest()

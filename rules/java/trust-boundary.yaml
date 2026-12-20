@@ -1,0 +1,100 @@
+rules:
+  - id: vascope-java-session-trust-boundary
+    languages:
+      - java
+    message: Untrusted request data enters a server-side session attribute. Validate the name and value before treating 
+      session state as trusted.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-501: Trust Boundary Violation'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/501.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+    mode: taint
+    # Calls can return data derived from their inputs. Array indexes alone do not taint the contents.
+    options:
+      taint_assume_safe_functions: false
+      taint_assume_safe_indexes: true
+    # Servlet request accessors and Spring MVC request-bound formal parameters.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(getParameter|getParameterMap|getParameterNames|getParameterValues|getHeader|getHeaders|getHeaderNames|getCookies|getQueryString|getReader|getInputStream|getPathInfo|getRequestURI|getRequestURL|getServletPath|getPart|getParts)$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $RET $HANDLER(..., @$ANNOT $TYPE $INPUT, ...) { ... }
+              - pattern: $RET $HANDLER(..., @$ANNOT(...) $TYPE $INPUT, ...) { ... }
+          - metavariable-regex:
+              metavariable: $ANNOT
+              regex: 
+                ^(?:org\.springframework\.web\.bind\.annotation\.)?(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody)$
+          - focus-metavariable: $INPUT
+        exact: true
+    # Model builders, matching map keys, and request-stream reads that mutate a buffer.
+    pattern-propagators:
+      - pattern: $BUILDER.append($VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $BUILDER.insert($INDEX, $VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $STREAM.read($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = ($TYPE) $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.read($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+      - pattern: $STREAM.readNBytes($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.readNBytes($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+    # Session state is trusted by later requests. Encoding or parsing alone does not establish trust.
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpSession $SESSION).$METHOD($DATA, $VALUE)
+              - pattern: (jakarta.servlet.http.HttpSession $SESSION).$METHOD($DATA, $VALUE)
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).getSession(...).$METHOD($DATA, $VALUE)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).getSession(...).$METHOD($DATA, $VALUE)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).getSession(...).$METHOD($DATA, $VALUE)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).getSession(...).$METHOD($DATA, 
+                  $VALUE)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(setAttribute|putValue)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpSession $SESSION).$METHOD($KEY, $DATA)
+              - pattern: (jakarta.servlet.http.HttpSession $SESSION).$METHOD($KEY, $DATA)
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).getSession(...).$METHOD($KEY, $DATA)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).getSession(...).$METHOD($KEY, $DATA)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).getSession(...).$METHOD($KEY, $DATA)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).getSession(...).$METHOD($KEY, $DATA)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(setAttribute|putValue)$
+          - focus-metavariable: $DATA

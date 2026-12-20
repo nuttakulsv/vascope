@@ -1,0 +1,22 @@
+rules:
+  - id: vascope-java-predictable-random
+    languages:
+      - java
+    message: A predictable random number generator is used. Use java.security.SecureRandom for keys, tokens, nonces and 
+      other security-sensitive random values.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-330: Use of Insufficiently Random Values'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/330.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html
+    pattern-either:
+      - pattern: new java.util.Random(...)
+      - pattern: Math.random()
+      - pattern: java.lang.Math.random()
+      - pattern: java.util.concurrent.ThreadLocalRandom.current()
+      - pattern: new java.util.SplittableRandom(...)
+      - pattern: java.util.random.RandomGenerator.getDefault()

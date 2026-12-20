@@ -1,0 +1,175 @@
+rules:
+  - id: vascope-java-cross-site-scripting
+    languages:
+      - java
+    message: Untrusted request data is written to a web response. Apply an encoder appropriate to the output context or 
+      use an auto-escaping template.
+    severity: ERROR
+    metadata:
+      cwe:
+        - 'CWE-79: Improper Neutralization of Input During Web Page Generation (Cross-site Scripting)'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/79.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html
+    mode: taint
+    # Calls can return data derived from their inputs. Array indexes alone do not taint the contents.
+    options:
+      taint_assume_safe_functions: false
+      taint_assume_safe_indexes: true
+      taint_assume_safe_booleans: true
+    # Servlet request accessors and Spring MVC request-bound formal parameters.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(getParameter|getParameterMap|getParameterNames|getParameterValues|getHeader|getHeaders|getHeaderNames|getCookies|getQueryString|getReader|getInputStream|getPathInfo|getRequestURI|getRequestURL|getServletPath|getPart|getParts)$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $RET $HANDLER(..., @$ANNOT $TYPE $INPUT, ...) { ... }
+              - pattern: $RET $HANDLER(..., @$ANNOT(...) $TYPE $INPUT, ...) { ... }
+          - metavariable-regex:
+              metavariable: $ANNOT
+              regex: 
+                ^(?:org\.springframework\.web\.bind\.annotation\.)?(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody)$
+          - focus-metavariable: $INPUT
+        exact: true
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: java.lang.Integer.parseInt(...)
+          - pattern: java.lang.Integer.parseUnsignedInt(...)
+          - pattern: java.lang.Long.parseLong(...)
+          - pattern: java.lang.Long.parseUnsignedLong(...)
+          - pattern: java.lang.Short.parseShort(...)
+          - pattern: java.lang.Byte.parseByte(...)
+          - pattern: java.lang.Double.parseDouble(...)
+          - pattern: java.lang.Float.parseFloat(...)
+          - pattern: java.lang.Integer.valueOf(...)
+          - pattern: java.lang.Long.valueOf(...)
+          - pattern: java.lang.Short.valueOf(...)
+          - pattern: java.lang.Byte.valueOf(...)
+          - pattern: java.lang.Double.valueOf(...)
+          - pattern: java.lang.Float.valueOf(...)
+          - pattern: java.lang.Boolean.valueOf(...)
+          - pattern: Integer.parseInt(...)
+          - pattern: Integer.parseUnsignedInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: Long.parseUnsignedLong(...)
+          - pattern: Short.parseShort(...)
+          - pattern: Byte.parseByte(...)
+          - pattern: Double.parseDouble(...)
+          - pattern: Float.parseFloat(...)
+          - pattern: Integer.valueOf(...)
+          - pattern: Long.valueOf(...)
+          - pattern: Short.valueOf(...)
+          - pattern: Byte.valueOf(...)
+          - pattern: Double.valueOf(...)
+          - pattern: Float.valueOf(...)
+          - pattern: Boolean.valueOf(...)
+          - pattern: new java.math.BigInteger(...)
+          - pattern: new java.math.BigDecimal(...)
+          - pattern: java.util.UUID.fromString(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForHTML(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForHTMLAttribute(...)
+          - pattern: (org.owasp.esapi.Encoder $ENCODER).encodeForHTML(...)
+          - pattern: (org.owasp.esapi.Encoder $ENCODER).encodeForHTMLAttribute(...)
+          - pattern: org.owasp.encoder.Encode.forHtml(...)
+          - pattern: org.owasp.encoder.Encode.forHtmlContent(...)
+          - pattern: org.owasp.encoder.Encode.forHtmlAttribute(...)
+          - pattern: org.springframework.web.util.HtmlUtils.htmlEscape(...)
+          - pattern: org.springframework.web.util.HtmlUtils.htmlEscapeDecimal(...)
+          - pattern: org.springframework.web.util.HtmlUtils.htmlEscapeHex(...)
+          - pattern: org.apache.commons.text.StringEscapeUtils.escapeHtml4(...)
+          - pattern: org.apache.commons.lang3.StringEscapeUtils.escapeHtml4(...)
+          - pattern: org.apache.commons.lang.StringEscapeUtils.escapeHtml(...)
+          - pattern: com.google.common.html.HtmlEscapers.htmlEscaper().escape(...)
+        exact: true
+    # Model builders, matching map keys, and request-stream reads that mutate a buffer.
+    pattern-propagators:
+      - pattern: $BUILDER.append($VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $BUILDER.insert($INDEX, $VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $STREAM.read($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = ($TYPE) $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.read($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+      - pattern: $STREAM.readNBytes($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.readNBytes($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.ServletResponse $RESPONSE).getWriter().$METHOD(..., $DATA, ...)
+              - pattern: (javax.servlet.http.HttpServletResponse $RESPONSE).getWriter().$METHOD(..., $DATA, ...)
+              - pattern: (javax.servlet.http.HttpServletResponseWrapper $RESPONSE).getWriter().$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.ServletResponse $RESPONSE).getWriter().$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.http.HttpServletResponse $RESPONSE).getWriter().$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.http.HttpServletResponseWrapper $RESPONSE).getWriter().$METHOD(..., $DATA, 
+                  ...)
+              - pattern: (javax.servlet.ServletResponse $RESPONSE).getOutputStream().$METHOD(..., $DATA, ...)
+              - pattern: (javax.servlet.http.HttpServletResponse $RESPONSE).getOutputStream().$METHOD(..., $DATA, ...)
+              - pattern: (javax.servlet.http.HttpServletResponseWrapper $RESPONSE).getOutputStream().$METHOD(..., $DATA,
+                  ...)
+              - pattern: (jakarta.servlet.ServletResponse $RESPONSE).getOutputStream().$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.http.HttpServletResponse $RESPONSE).getOutputStream().$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.http.HttpServletResponseWrapper $RESPONSE).getOutputStream().$METHOD(..., 
+                  $DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(print|println|write|append|printf|format)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern: $WRITER.$METHOD(..., $DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(print|println|write|append|printf|format)$
+          - pattern-either:
+              - pattern-inside: "$WRITER = (javax.servlet.ServletResponse $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (javax.servlet.ServletResponse $RESPONSE).getOutputStream();\n..."
+              - pattern-inside: "$WRITER = (javax.servlet.http.HttpServletResponse $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (javax.servlet.http.HttpServletResponse $RESPONSE).getOutputStream();\n..."
+              - pattern-inside: "$WRITER = (javax.servlet.http.HttpServletResponseWrapper $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (javax.servlet.http.HttpServletResponseWrapper $RESPONSE).getOutputStream();\n\
+                  ..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.ServletResponse $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.ServletResponse $RESPONSE).getOutputStream();\n..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.http.HttpServletResponse $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.http.HttpServletResponse $RESPONSE).getOutputStream();\n..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.http.HttpServletResponseWrapper $RESPONSE).getWriter();\n..."
+              - pattern-inside: "$WRITER = (jakarta.servlet.http.HttpServletResponseWrapper $RESPONSE).getOutputStream();\n\
+                  ..."
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.jsp.JspWriter $WRITER).$METHOD(..., $DATA, ...)
+              - pattern: (jakarta.servlet.jsp.JspWriter $WRITER).$METHOD(..., $DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(print|println|write|append|printf|format)$
+          - focus-metavariable: $DATA

@@ -40,7 +40,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 | Dependencies (npm, pnpm, yarn, Maven, Gradle, PyPI, Go, jars, …) | Trivy | Grype (on a Syft SBOM) | CVE/GHSA, installed and fixed version, CVSS, EPSS, KEV |
 | Leaked secrets | Gitleaks | TruffleHog | rule, file and line, never the secret itself |
 | Infrastructure as code (Dockerfile, Kubernetes, Terraform) | Trivy | – | misconfiguration ID, file, fix |
-| Your own source code (SAST) | Semgrep CE with a rule pack you choose (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
+| Your own source code (SAST) | opengrep with intra-file taint analysis and VAScope's own Java rules; Semgrep CE as fallback (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
 | Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; DAST on crawled URLs and on every OpenAPI operation with `--active`) | CWE, URL, parameter, evidence |
 | Network | naabu + Nmap (service versions) | Nuclei network templates | open ports and services, exposed products |
 | TLS | testssl.sh | – | protocol, cipher and certificate issues |
@@ -129,7 +129,7 @@ with the scripts in `benchmark/`. Method, per-category tables and caveats: **[BE
 
 | Test | VAScope | Published reference |
 |---|---|---|
-| OWASP Benchmark, source code (SAST, Youden index) | **44** | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026: Snyk Code 72, CodeQL 62 |
+| OWASP Benchmark, source code (SAST, Youden index) | **75** (77 on the half the rules were not tuned on) | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026, not checked by us: Snyk Code 72, CodeQL 62 |
 | OWASP Benchmark, running app (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
 | OWASP Juice Shop 20.5.0, vulnerabilities a scanner should find | **10 of 16** | no single tool inside VAScope finds more than 4 |
 
@@ -162,19 +162,42 @@ Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --a
 
 ## SAST rules
 
-Semgrep CE (the engine, LGPL-2.1) ships without rules, and VAScope ships none. You pick a rule pack and put
-it in `cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. The SAST stage runs whenever `semgrep` and
-a rule pack are present.
+**Engine.** VAScope runs [opengrep](https://github.com/opengrep/opengrep) (LGPL-2.1, a semgrep fork with no
+telemetry) with `--taint-intrafile`. This follows user input through helper functions in the same file,
+which is what lifts the OWASP Benchmark score from 51 to 75 ([BENCHMARK.md](BENCHMARK.md)). opengrep is not
+in Homebrew. Download the release binary, check its signature, and put it on your `PATH` or at
+`cache/opengrep/opengrep`:
+
+```bash
+mkdir -p cache/opengrep-dl && cd cache/opengrep-dl
+gh release download v2.2.0 --repo opengrep/opengrep --pattern 'opengrep_osx_arm64*'   # pick your platform
+cosign verify-blob opengrep_osx_arm64 --certificate opengrep_osx_arm64.cert --signature opengrep_osx_arm64.sig \
+  --certificate-identity-regexp '^https://github.com/opengrep/opengrep/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cd ../.. && mkdir -p cache/opengrep && cp cache/opengrep-dl/opengrep_osx_arm64 cache/opengrep/opengrep
+chmod 755 cache/opengrep/opengrep
+./scan.sh --check    # shows "semgrep: opengrep 2.2.0 (rules: VAScope, ...)"
+```
+
+Without opengrep the stage falls back to Semgrep CE (`brew install semgrep`). The same rules then score 51,
+because Semgrep CE analyses one function at a time.
+
+**Rules.** VAScope ships its own taint rules for Java in [`rules/java`](rules/java) (MIT, like the rest of
+VAScope). They cover SQL, OS command, LDAP and XPath injection, XSS, path traversal, trust boundary, cookies,
+and weak crypto, hash and random. For other languages, pick a rule pack and put it in
+`cache/opengrep-rules`, or point `VASCOPE_SAST_RULES` at it. Where VAScope has its own pack for a language,
+that pack is used instead.
 
 | Rule pack | License | Use it for |
 |---|---|---|
-| [opengrep-rules](https://github.com/opengrep/opengrep-rules) (measured in [BENCHMARK.md](BENCHMARK.md)) | LGPL-2.1 **with the Commons Clause** | internal and non-commercial use. The Commons Clause forbids selling a product or service whose value comes substantially from the rules: ask your lawyer before using it in paid assessments |
+| VAScope rules (`rules/`, Java) | MIT | anything, including paid assessments |
+| [opengrep-rules](https://github.com/opengrep/opengrep-rules) (other languages; measured in [BENCHMARK.md](BENCHMARK.md)) | LGPL-2.1 **with the Commons Clause** | internal and non-commercial use. The Commons Clause forbids selling a product or service whose value comes substantially from the rules: ask your lawyer before using it in paid assessments |
 | [Semgrep registry rules](https://github.com/semgrep/semgrep-rules) | Semgrep Rules License v1.0 | internal use only; no redistribution and no use in a service for others |
 | Rules you write yourself | yours | anything |
 
 ```bash
 git clone --depth 1 https://github.com/opengrep/opengrep-rules cache/opengrep-rules   # after reading its license
-./scan.sh --check    # shows "semgrep: <version> (rules opengrep-rules)"
+opengrep scan --test rules/java                                                       # VAScope rules' unit tests
 ```
 
 The report keeps the rule, CWE, file and line. The matched source lines and the rule's message, which can quote code such as a hard-coded password, are never copied.
@@ -204,7 +227,7 @@ A report is correct for the day it was produced. To know when a *new* CVE hits a
 | Area | VAScope | Commercial reference | Honest gap |
 |---|---|---|---|
 | Dependencies | Trivy + Grype, cross-checked | Snyk, Black Duck | public advisories only; they add advisories from their own research |
-| Source code | Semgrep CE + a rule pack you choose (OWASP Benchmark 44) | Snyk Code, Checkmarx, CodeQL | ahead of the 2016 commercial scorecards (17 to 33), behind current leaders (Snyk Code 72, vendor-run); weak on injection data flow |
+| Source code | opengrep with intra-file taint + VAScope's own Java rules (OWASP Benchmark 75) | Snyk Code, Checkmarx, CodeQL | above the published commercial scorecards (17 to 33) and the vendor-run Snyk Code (72) and CodeQL (62); own rules for Java only, other languages use a third-party pack |
 | Web and API | ZAP + Nuclei, JS routes, OpenAPI, auth header (OWASP Benchmark 30.4) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no LDAP/XPath injection, weaker path traversal, no browser crawl, no multi-step login flows or business-logic testing yet |
 | Network | Nmap + Nuclei | Nessus, Qualys | no credentialed host checks yet; fewer service CVE checks |
 | Secrets | Gitleaks + TruffleHog | GitGuardian | no live key validation (kept off so a scan never contacts third parties) |

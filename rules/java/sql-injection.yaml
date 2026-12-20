@@ -1,0 +1,170 @@
+rules:
+  - id: vascope-java-sql-injection
+    languages:
+      - java
+    message: Untrusted request data reaches SQL text. Use a parameterized statement with placeholders and bind the 
+      values separately.
+    severity: ERROR
+    metadata:
+      cwe:
+        - 'CWE-89: Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/89.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+    mode: taint
+    # Calls can return data derived from their inputs. Array indexes alone do not taint the contents.
+    options:
+      taint_assume_safe_functions: false
+      taint_assume_safe_indexes: true
+      taint_assume_safe_booleans: true
+    # Servlet request accessors and Spring MVC request-bound formal parameters.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(getParameter|getParameterMap|getParameterNames|getParameterValues|getHeader|getHeaders|getHeaderNames|getCookies|getQueryString|getReader|getInputStream|getPathInfo|getRequestURI|getRequestURL|getServletPath|getPart|getParts)$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $RET $HANDLER(..., @$ANNOT $TYPE $INPUT, ...) { ... }
+              - pattern: $RET $HANDLER(..., @$ANNOT(...) $TYPE $INPUT, ...) { ... }
+          - metavariable-regex:
+              metavariable: $ANNOT
+              regex: 
+                ^(?:org\.springframework\.web\.bind\.annotation\.)?(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody)$
+          - focus-metavariable: $INPUT
+        exact: true
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: java.lang.Integer.parseInt(...)
+          - pattern: java.lang.Integer.parseUnsignedInt(...)
+          - pattern: java.lang.Long.parseLong(...)
+          - pattern: java.lang.Long.parseUnsignedLong(...)
+          - pattern: java.lang.Short.parseShort(...)
+          - pattern: java.lang.Byte.parseByte(...)
+          - pattern: java.lang.Double.parseDouble(...)
+          - pattern: java.lang.Float.parseFloat(...)
+          - pattern: java.lang.Integer.valueOf(...)
+          - pattern: java.lang.Long.valueOf(...)
+          - pattern: java.lang.Short.valueOf(...)
+          - pattern: java.lang.Byte.valueOf(...)
+          - pattern: java.lang.Double.valueOf(...)
+          - pattern: java.lang.Float.valueOf(...)
+          - pattern: java.lang.Boolean.valueOf(...)
+          - pattern: Integer.parseInt(...)
+          - pattern: Integer.parseUnsignedInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: Long.parseUnsignedLong(...)
+          - pattern: Short.parseShort(...)
+          - pattern: Byte.parseByte(...)
+          - pattern: Double.parseDouble(...)
+          - pattern: Float.parseFloat(...)
+          - pattern: Integer.valueOf(...)
+          - pattern: Long.valueOf(...)
+          - pattern: Short.valueOf(...)
+          - pattern: Byte.valueOf(...)
+          - pattern: Double.valueOf(...)
+          - pattern: Float.valueOf(...)
+          - pattern: Boolean.valueOf(...)
+          - pattern: new java.math.BigInteger(...)
+          - pattern: new java.math.BigDecimal(...)
+          - pattern: java.util.UUID.fromString(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForSQL(...)
+          - pattern: (org.owasp.esapi.Encoder $ENCODER).encodeForSQL(...)
+        exact: true
+    # Model builders, matching map keys, and request-stream reads that mutate a buffer.
+    pattern-propagators:
+      - pattern: $BUILDER.append($VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $BUILDER.insert($INDEX, $VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - pattern: $STREAM.read($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = ($TYPE) $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.read($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+      - pattern: $STREAM.readNBytes($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.readNBytes($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+    # Only query text is a sink; bind parameters to a fixed query do not introduce SQL syntax.
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (java.sql.Statement $STATEMENT).$METHOD($DATA, ...)
+              - pattern: (java.sql.PreparedStatement $STATEMENT).$METHOD($DATA, ...)
+              - pattern: (java.sql.CallableStatement $STATEMENT).$METHOD($DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: (java.sql.Connection $CONNECTION).$METHOD($DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(prepareStatement|prepareCall|nativeSQL)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: (org.springframework.jdbc.core.JdbcTemplate $JDBC).$METHOD($DATA, ...)
+              - pattern: (org.springframework.jdbc.core.JdbcOperations $JDBC).$METHOD($DATA, ...)
+              - pattern: (org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate $JDBC).$METHOD($DATA, ...)
+              - pattern: (org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations $JDBC).$METHOD($DATA, 
+                  ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(execute|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForInt|queryForLong|update|batchUpdate)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: $JDBC.$METHOD($DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(executeQuery|executeUpdate|executeLargeUpdate|prepareStatement|prepareCall|queryForObject|queryForList|queryForMap|queryForRowSet|queryForInt|queryForLong|batchUpdate)$
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern: $JDBC.$METHOD($DATA, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(query|execute|update|addBatch)$
+          - pattern-inside: "$DATA = $PREFIX + ...;\n..."
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: (?i)^"\s*(select|insert|update|delete|create|alter|drop|with|call|merge)\b
+          - focus-metavariable: $DATA
+      - patterns:
+          - pattern-either:
+              - pattern: (org.springframework.jdbc.core.simple.JdbcClient $JDBC).sql($DATA)
+              - pattern: (javax.persistence.EntityManager $MANAGER).createQuery($DATA, ...)
+              - pattern: (javax.persistence.EntityManager $MANAGER).createNativeQuery($DATA, ...)
+              - pattern: (jakarta.persistence.EntityManager $MANAGER).createQuery($DATA, ...)
+              - pattern: (jakarta.persistence.EntityManager $MANAGER).createNativeQuery($DATA, ...)
+              - pattern: (org.hibernate.Session $SESSION).createQuery($DATA, ...)
+              - pattern: (org.hibernate.Session $SESSION).createNativeQuery($DATA, ...)
+          - focus-metavariable: $DATA

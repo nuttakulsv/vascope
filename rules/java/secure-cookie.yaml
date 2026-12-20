@@ -1,0 +1,45 @@
+rules:
+  - id: vascope-java-insecure-cookie
+    languages:
+      - java
+    message: Cookie is configured without the Secure attribute. Enable Secure for cookies sent over HTTPS.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-614: Sensitive Cookie in HTTPS Session Without Secure Attribute'
+      confidence: HIGH
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/614.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+    pattern-either:
+      - pattern: (javax.servlet.http.Cookie $COOKIE).setSecure(false)
+      - pattern: (jakarta.servlet.http.Cookie $COOKIE).setSecure(false)
+      - pattern: org.springframework.http.ResponseCookie.from(...). ... .secure(false)
+  - id: vascope-java-cookie-missing-secure
+    languages:
+      - java
+    message: A locally created cookie is added to the response without setting Secure. Set Secure before sending it.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-614: Sensitive Cookie in HTTPS Session Without Secure Attribute'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/614.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpServletResponse $RESPONSE).addCookie($COOKIE)
+              - pattern: (jakarta.servlet.http.HttpServletResponse $RESPONSE).addCookie($COOKIE)
+          - pattern-either:
+              - pattern-inside: "javax.servlet.http.Cookie $COOKIE = new javax.servlet.http.Cookie(...);\n..."
+              - pattern-inside: "jakarta.servlet.http.Cookie $COOKIE = new jakarta.servlet.http.Cookie(...);\n..."
+          - pattern-not-inside: "$COOKIE.setSecure(...);\n...\n$RESPONSE.addCookie($COOKIE);"
+      - pattern: (javax.servlet.http.HttpServletResponse $RESPONSE).addCookie(new javax.servlet.http.Cookie(...))
+      - pattern: (jakarta.servlet.http.HttpServletResponse $RESPONSE).addCookie(new jakarta.servlet.http.Cookie(...))
+      - patterns:
+          - pattern: org.springframework.http.ResponseCookie.from(...). ... .build()
+          - pattern-not: org.springframework.http.ResponseCookie.from(...). ... .secure(...). ... .build()

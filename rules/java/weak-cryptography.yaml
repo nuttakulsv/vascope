@@ -1,0 +1,31 @@
+rules:
+  - id: vascope-java-weak-cryptography
+    languages:
+      - java
+    message: A weak cipher, key algorithm or insecure cipher mode is selected. Use modern authenticated encryption such 
+      as AES/GCM with a unique nonce.
+    severity: ERROR
+    metadata:
+      cwe:
+        - 'CWE-327: Use of a Broken or Risky Cryptographic Algorithm'
+      confidence: HIGH
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/327.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: javax.crypto.Cipher.getInstance($ALGORITHM, ...)
+              - pattern: javax.crypto.KeyGenerator.getInstance($ALGORITHM, ...)
+              - pattern: javax.crypto.SecretKeyFactory.getInstance($ALGORITHM, ...)
+          - metavariable-comparison:
+              metavariable: $ALGORITHM
+              comparison: 
+                re.match("(?i)^(?:des(?:ede)?|tripledes|rc2|rc4|arcfour|blowfish|pbewith(?:md5|sha1)and(?:des|rc2|rc4|tripledes))(?:/.*)?$",
+                $ALGORITHM)
+      - patterns:
+          - pattern: javax.crypto.Cipher.getInstance($ALGORITHM, ...)
+          - metavariable-comparison:
+              metavariable: $ALGORITHM
+              comparison: re.match("(?i)^(?:aes|[^/]+/ecb(?:/.*)?)$", $ALGORITHM)

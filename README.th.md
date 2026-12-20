@@ -51,7 +51,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Dependency | Trivy (อ่านทั้ง lock file และ package ที่ติดตั้งแล้ว) | Grype (ใช้ SBOM จาก Syft) |
 | Secret | Gitleaks | TruffleHog |
 | Config (Dockerfile, K8s, Terraform) | Trivy | – |
-| Source code ของเราเอง (SAST) | Semgrep CE + ชุด rule ที่เลือกเอง (ดู "SAST rules" ใน README.md) | – |
+| Source code ของเราเอง (SAST) | opengrep แบบตามข้อมูลข้ามฟังก์ชัน + rule Java ของ VAScope เอง (ถ้าไม่มี opengrep จะใช้ Semgrep CE แทน ดู "SAST rules" ใน README.md) | – |
 | Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และ DAST ทั้ง URL ที่ crawl ได้และทุก operation ใน OpenAPI เมื่อใส่ `--active`) |
 | Network | naabu + Nmap | Nuclei |
 | TLS | testssl.sh | – |
@@ -62,12 +62,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | การทดสอบ | VAScope | ตัวเลขที่เผยแพร่ |
 |---|---|---|
-| OWASP Benchmark ฝั่ง source code (SAST, Youden) | **44** | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง) Snyk Code 72, CodeQL 62 |
+| OWASP Benchmark ฝั่ง source code (SAST, Youden) | **75** (ครึ่งที่ไม่ได้ใช้จูน rule ได้ 77) | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง เรายังไม่ได้ตรวจซ้ำ) Snyk Code 72, CodeQL 62 |
 | OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
 | OWASP Juice Shop 20.5.0 ช่องโหว่ที่ scanner ควรเจอ | **10 จาก 16** | ไม่มีเครื่องมือตัวไหนใน VAScope เจอเกิน 4 ตัวถ้าใช้ตัวเดียว |
 
 จุดแข็ง: SQL injection (เจอ 88% ของเทสต์, Burp Pro เจอ 69%), crypto/hash/random ที่อ่อนในโค้ด
-จุดอ่อน: LDAP/XPath injection ฝั่ง DAST ยังไม่เจอ, path traversal ยังอ่อน, SAST แยก injection จริงกับหลอกได้ไม่ดี
+จุดอ่อน: LDAP/XPath injection ฝั่ง DAST ยังไม่เจอ, path traversal ยังอ่อน, rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นยังใช้ opengrep-rules)
+rule Java ของ VAScope เขียนและจูนโดยดูเฉพาะข้อเลขคู่ของ OWASP Benchmark แล้ววัดข้อเลขคี่ทีหลังครั้งเดียว ได้ 77 ซึ่งสูงกว่าครึ่งที่จูน (71) จึงไม่ใช่การจูนให้จำข้อสอบ
 FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
 sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
 
@@ -92,7 +93,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | 9. เฝ้าดูต่อเนื่อง | Dependency-Track | แจ้งเตือน CVE ใหม่ | ประวัติช่องโหว่ระหว่างรอบ | Snyk (ใช้ร่วมกับข้อ 4) |
 | 10. วัดความแม่น | Juice Shop, DVWA, OWASP Benchmark | สแกนแอปที่รู้ช่องโหว่อยู่แล้ว | ตัวเลขยืนยันว่า scanner เจอจริง | จ้าง pentest บุคคลที่สามมาเทียบผล |
 | ถ้าลูกค้าใช้ cloud / K8s | Prowler, Kubescape, kube-bench | ตรวจค่าตั้ง cloud และ Kubernetes | ผลเทียบ CIS | Wiz |
-| สแกน source code (ต่อเข้าแล้ว) | Semgrep CE + ชุด rule ที่เลือกเอง | หาช่องโหว่ใน code | CWE + บรรทัดที่พบ | Checkmarx / Veracode / Snyk Code / Semgrep (เสียเงิน) |
+| สแกน source code (ต่อเข้าแล้ว) | opengrep + rule ของ VAScope (Java, MIT) | หาช่องโหว่ใน code | CWE + บรรทัดที่พบ | Checkmarx / Veracode / Snyk Code / Semgrep (เสียเงิน) |
 
 ถ้ามีงบจำกัด ให้ซื้อ **Nessus Professional** กับ **Burp Suite Professional** ก่อน ทั้งสองตัวเป็นที่รู้จักของผู้ตรวจ และคิดราคาต่อคนหรือต่อเครื่อง ไม่ได้คิดตามจำนวน asset
 ราคาให้ขอใบเสนอราคาจากผู้ขายโดยตรง เพราะเปลี่ยนบ่อยและต่างกันตามขนาดงาน
@@ -216,7 +217,8 @@ Greenbone ให้สแกนแบบใส่ credential (SSH) ถ้าล�
 - License:
   - AGPL (TruffleHog): ใช้ตามเดิมไม่มีภาระ แต่ถ้าแก้โค้ดแล้วเปิดให้คนอื่นใช้ผ่านเครือข่าย ต้องเปิดโค้ดส่วนที่แก้
   - NPSL (Nmap): ถ้าจะแจกจ่ายหรือฝัง Nmap ไปในซอฟต์แวร์ที่ขาย ต้องซื้อ OEM license
-  - opengrep-rules (ชุด rule SAST ที่ใช้วัดผล): LGPL-2.1 + Commons Clause ห้ามขายสินค้าหรือบริการที่คุณค่าหลักมาจาก rule ชุดนี้ ก่อนใช้ในงาน VA ที่เก็บเงินลูกค้าควรให้ทนายดู หรือเขียน rule เอง
+  - rule ของ VAScope (`rules/`, ตอนนี้มี Java): MIT ใช้ในงาน VA ที่เก็บเงินลูกค้าได้
+  - opengrep-rules (ใช้กับภาษาอื่นนอกจาก Java): LGPL-2.1 + Commons Clause ห้ามขายสินค้าหรือบริการที่คุณค่าหลักมาจาก rule ชุดนี้ ก่อนใช้ในงาน VA ที่เก็บเงินลูกค้าควรให้ทนายดู
   - Semgrep registry rules: ใช้ได้เฉพาะภายในองค์กร ห้ามใช้ให้บริการผู้อื่น
   - ถ้าจะขายเป็นบริการ ให้เช็ก license ของทุกตัวอีกครั้ง
 - PCI DSS external scan ต้องใช้ ASV ที่ได้รับรองเท่านั้น สแกนเองแทนไม่ได้

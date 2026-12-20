@@ -1,0 +1,223 @@
+rules:
+  - id: vascope-java-ldap-injection
+    languages:
+      - java
+    message: Untrusted request data reaches an LDAP search filter. Use filter placeholders with separate arguments or 
+      LDAP filter encoding.
+    severity: ERROR
+    metadata:
+      cwe:
+        - 'CWE-90: Improper Neutralization of Special Elements used in an LDAP Query (LDAP Injection)'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/90.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/LDAP_Injection_Prevention_Cheat_Sheet.html
+    mode: taint
+    # Calls can return data derived from their inputs. Array indexes alone do not taint the contents.
+    options:
+      taint_assume_safe_functions: false
+      taint_assume_safe_indexes: true
+      taint_assume_safe_booleans: true
+    # Servlet request accessors and Spring MVC request-bound formal parameters.
+    pattern-sources:
+      - &id001
+        patterns:
+          - pattern-either:
+              - pattern: (javax.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.http.HttpServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (javax.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequest $REQUEST).$METHOD(...)
+              - pattern: (jakarta.servlet.ServletRequestWrapper $REQUEST).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: 
+                ^(getParameter|getParameterMap|getParameterNames|getParameterValues|getHeader|getHeaders|getHeaderNames|getCookies|getQueryString|getReader|getInputStream|getPathInfo|getRequestURI|getRequestURL|getServletPath|getPart|getParts)$
+        exact: true
+      - &id002
+        patterns:
+          - pattern-either:
+              - pattern: $RET $HANDLER(..., @$ANNOT $TYPE $INPUT, ...) { ... }
+              - pattern: $RET $HANDLER(..., @$ANNOT(...) $TYPE $INPUT, ...) { ... }
+          - metavariable-regex:
+              metavariable: $ANNOT
+              regex: 
+                ^(?:org\.springframework\.web\.bind\.annotation\.)?(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody)$
+          - focus-metavariable: $INPUT
+        exact: true
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: java.lang.Integer.parseInt(...)
+          - pattern: java.lang.Integer.parseUnsignedInt(...)
+          - pattern: java.lang.Long.parseLong(...)
+          - pattern: java.lang.Long.parseUnsignedLong(...)
+          - pattern: java.lang.Short.parseShort(...)
+          - pattern: java.lang.Byte.parseByte(...)
+          - pattern: java.lang.Double.parseDouble(...)
+          - pattern: java.lang.Float.parseFloat(...)
+          - pattern: java.lang.Integer.valueOf(...)
+          - pattern: java.lang.Long.valueOf(...)
+          - pattern: java.lang.Short.valueOf(...)
+          - pattern: java.lang.Byte.valueOf(...)
+          - pattern: java.lang.Double.valueOf(...)
+          - pattern: java.lang.Float.valueOf(...)
+          - pattern: java.lang.Boolean.valueOf(...)
+          - pattern: Integer.parseInt(...)
+          - pattern: Integer.parseUnsignedInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: Long.parseUnsignedLong(...)
+          - pattern: Short.parseShort(...)
+          - pattern: Byte.parseByte(...)
+          - pattern: Double.parseDouble(...)
+          - pattern: Float.parseFloat(...)
+          - pattern: Integer.valueOf(...)
+          - pattern: Long.valueOf(...)
+          - pattern: Short.valueOf(...)
+          - pattern: Byte.valueOf(...)
+          - pattern: Double.valueOf(...)
+          - pattern: Float.valueOf(...)
+          - pattern: Boolean.valueOf(...)
+          - pattern: new java.math.BigInteger(...)
+          - pattern: new java.math.BigDecimal(...)
+          - pattern: java.util.UUID.fromString(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForLDAP(...)
+          - pattern: (org.owasp.esapi.Encoder $ENCODER).encodeForLDAP(...)
+          - pattern: org.springframework.ldap.support.LdapEncoder.filterEncode(...)
+          - pattern: com.unboundid.ldap.sdk.Filter.encodeValue(...)
+        exact: true
+    # Model builders, matching map keys, and request-stream reads that mutate a buffer.
+    pattern-propagators:
+      - &id003
+        pattern: $BUILDER.append($VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - &id004
+        pattern: $BUILDER.insert($INDEX, $VALUE)
+        from: $VALUE
+        to: $BUILDER
+      - &id005
+        pattern: $STREAM.read($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = ($TYPE) $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.read($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+      - pattern: $STREAM.readNBytes($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.readNBytes($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.naming.directory.DirContext $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+              - pattern: (javax.naming.directory.InitialDirContext $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+              - pattern: (javax.naming.ldap.LdapContext $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+              - pattern: (javax.naming.ldap.InitialLdapContext $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+              - pattern: (org.springframework.ldap.core.LdapTemplate $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+              - pattern: (org.springframework.ldap.core.LdapOperations $LDAP).search($BASE, $DATA, $OPTIONS, ...)
+          - focus-metavariable: $DATA
+  - id: vascope-java-ldap-dn-injection
+    languages:
+      - java
+    message: Untrusted request data reaches an LDAP distinguished name. Use a validated name or LDAP distinguished-name 
+      encoding.
+    severity: WARNING
+    metadata:
+      cwe:
+        - 'CWE-90: Improper Neutralization of Special Elements used in an LDAP Query (LDAP Injection)'
+      confidence: MEDIUM
+      category: security
+      references:
+        - https://cwe.mitre.org/data/definitions/90.html
+        - https://cheatsheetseries.owasp.org/cheatsheets/LDAP_Injection_Prevention_Cheat_Sheet.html
+    mode: taint
+    # Calls can return data derived from their inputs. Array indexes alone do not taint the contents.
+    options:
+      taint_assume_safe_functions: false
+      taint_assume_safe_indexes: true
+      taint_assume_safe_booleans: true
+    # Servlet request accessors and Spring MVC request-bound formal parameters.
+    pattern-sources:
+      - *id001
+      - *id002
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: java.lang.Integer.parseInt(...)
+          - pattern: java.lang.Integer.parseUnsignedInt(...)
+          - pattern: java.lang.Long.parseLong(...)
+          - pattern: java.lang.Long.parseUnsignedLong(...)
+          - pattern: java.lang.Short.parseShort(...)
+          - pattern: java.lang.Byte.parseByte(...)
+          - pattern: java.lang.Double.parseDouble(...)
+          - pattern: java.lang.Float.parseFloat(...)
+          - pattern: java.lang.Integer.valueOf(...)
+          - pattern: java.lang.Long.valueOf(...)
+          - pattern: java.lang.Short.valueOf(...)
+          - pattern: java.lang.Byte.valueOf(...)
+          - pattern: java.lang.Double.valueOf(...)
+          - pattern: java.lang.Float.valueOf(...)
+          - pattern: java.lang.Boolean.valueOf(...)
+          - pattern: Integer.parseInt(...)
+          - pattern: Integer.parseUnsignedInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: Long.parseUnsignedLong(...)
+          - pattern: Short.parseShort(...)
+          - pattern: Byte.parseByte(...)
+          - pattern: Double.parseDouble(...)
+          - pattern: Float.parseFloat(...)
+          - pattern: Integer.valueOf(...)
+          - pattern: Long.valueOf(...)
+          - pattern: Short.valueOf(...)
+          - pattern: Byte.valueOf(...)
+          - pattern: Double.valueOf(...)
+          - pattern: Float.valueOf(...)
+          - pattern: Boolean.valueOf(...)
+          - pattern: new java.math.BigInteger(...)
+          - pattern: new java.math.BigDecimal(...)
+          - pattern: java.util.UUID.fromString(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForDN(...)
+          - pattern: (org.owasp.esapi.Encoder $ENCODER).encodeForDN(...)
+          - pattern: org.springframework.ldap.support.LdapEncoder.nameEncode(...)
+          - pattern: javax.naming.ldap.Rdn.escapeValue(...)
+        exact: true
+    # Model builders, matching map keys, and request-stream reads that mutate a buffer.
+    pattern-propagators:
+      - *id003
+      - *id004
+      - *id005
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$MAP.put($KEY, $VALUE);\n...\n$RESULT = ($TYPE) $MAP.get($KEY);"
+        from: $VALUE
+        to: $RESULT
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.read($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+      - pattern: $STREAM.readNBytes($BUFFER, ...)
+        from: $STREAM
+        to: $BUFFER
+      - pattern: "$STREAM = $INPUT;\n...\n$STREAM.readNBytes($BUFFER, ...);"
+        from: $INPUT
+        to: $BUFFER
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (javax.naming.directory.DirContext $LDAP).search($DATA, ...)
+              - pattern: (javax.naming.directory.InitialDirContext $LDAP).search($DATA, ...)
+              - pattern: (javax.naming.ldap.LdapContext $LDAP).search($DATA, ...)
+              - pattern: (javax.naming.ldap.InitialLdapContext $LDAP).search($DATA, ...)
+              - pattern: (org.springframework.ldap.core.LdapTemplate $LDAP).search($DATA, ...)
+              - pattern: (org.springframework.ldap.core.LdapOperations $LDAP).search($DATA, ...)
+          - focus-metavariable: $DATA

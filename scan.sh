@@ -42,10 +42,18 @@ ZAP_CACHE = HERE / 'cache' / 'zap'  # add-ons refreshed by --update, copied into
 STALE_DAYS = 3
 JAVA_DB = Path(os.environ.get('TRIVY_CACHE_DIR') or Path.home() / (
     'Library/Caches' if sys.platform == 'darwin' else '.cache') / 'trivy') / 'java-db' / 'metadata.json'
-BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh'}
 LOCAL_STAGES, REMOTE_STAGES = {'trivy', 'grype', 'secrets', 'sast'}, {'network', 'web', 'tls'}
-# Rule pack for semgrep. opengrep-rules is LGPL-2.1 plus the Commons Clause (no selling): see README before paid use.
+# Rule packs: VAScope's own (rules/, MIT) wherever one exists for a language, else the third-party pack below.
+# opengrep-rules is LGPL-2.1 plus the Commons Clause (no selling): see README before paid use.
+VASCOPE_RULES = HERE / 'rules'
 SAST_RULES = Path(os.environ.get('VASCOPE_SAST_RULES') or HERE / 'cache' / 'opengrep-rules')
+# opengrep (LGPL-2.1 fork of semgrep, no telemetry) follows taint through functions in the same file: on OWASP
+# Benchmark that takes VAScope's Java rules from 51 to 75 (BENCHMARK.md). semgrep CE is the fallback.
+OPENGREP = (os.environ.get('VASCOPE_OPENGREP') or shutil.which('opengrep') or
+            shutil.which(str(HERE / 'cache' / 'opengrep' / 'opengrep')))
+SAST_BIN = OPENGREP or 'semgrep'
+SAST_ENGINE = 'opengrep' if OPENGREP else 'semgrep'
+BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh', 'semgrep': SAST_BIN}
 SAST_LANGS = ('java', 'kotlin', 'scala', 'javascript', 'typescript', 'python', 'go', 'php', 'csharp', 'ruby',
               'rust', 'c', 'swift')
 TARGET_RE = re.compile(r'(?:https?://)?[A-Za-z0-9.-]+(?::\d{1,5})?(?:/\S*)?')
@@ -212,7 +220,8 @@ def safe_identifier(value):
 
 
 def sast_configs():
-    return [SAST_RULES / lang for lang in SAST_LANGS if (SAST_RULES / lang).is_dir()]
+    packs = [VASCOPE_RULES / lang if (VASCOPE_RULES / lang).is_dir() else SAST_RULES / lang for lang in SAST_LANGS]
+    return [p for p in packs if p.is_dir()]
 
 
 def sanitize_semgrep(data):
@@ -231,7 +240,7 @@ def sanitize_semgrep(data):
             'confidence': md.get('confidence') if isinstance(md.get('confidence'), str) else None,
             'references': strings(md.get('references'))[:5],
         })
-    return {'results': results}
+    return {'engine': SAST_ENGINE, 'results': results}
 
 
 def sanitize_gitleaks(data):
@@ -418,7 +427,7 @@ def version_info(name):
         'grype': ['grype', 'version', '-o', 'json'],
         'gitleaks': ['gitleaks', 'version'],
         'trufflehog': ['trufflehog', '--no-update', '--version'],
-        'semgrep': ['semgrep', '--version', '--disable-version-check'],
+        'semgrep': [SAST_BIN, '--version', *([] if OPENGREP else ['--disable-version-check'])],
     }
     raw = run(commands[name], 30)
     if name in ('trivy', 'syft', 'grype'):
@@ -430,7 +439,8 @@ def version_info(name):
     if name == 'semgrep':
         if not sast_configs():
             raise ToolError(f'no rule pack in {SAST_RULES}', 'unavailable')
-        version += f' (rules {SAST_RULES.name})'
+        packs = sorted({'VAScope' if p.parent == VASCOPE_RULES else p.parent.name for p in sast_configs()})
+        version = f"{SAST_ENGINE} {version} (rules: {', '.join(packs)})"
     if name == 'trivy':
         db = info.get('VulnerabilityDB') or {}
         default_cache = (Path.home() / 'Library/Caches' if sys.platform == 'darwin'
@@ -554,8 +564,10 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
         ], out / 'trufflehog.jsonl', 900))
 
     if 'sast' in selected:
+        engine = [SAST_BIN, 'scan', '--taint-intrafile'] if OPENGREP else \
+            ['semgrep', 'scan', '--metrics=off', '--disable-version-check']
         partial |= not stage('semgrep', lambda: scan_json([
-            'semgrep', 'scan', '--metrics=off', '--disable-version-check', '--quiet', '--json', '-j', '2',
+            *engine, '--quiet', '--json', '-j', '2',
             '--no-git-ignore',  # scan the folder like the other tools, not only files git tracks
             '--timeout', '30', '--max-memory', '2500', *[a for c in sast_configs() for a in ('--config', c)], code,
         ], 1800, out / 'semgrep.json', sanitize_semgrep))
@@ -1027,7 +1039,9 @@ def main():
         nuclei_ok = record(tools, 'nuclei templates update', lambda: run(['nuclei', '-ut', '-duc', '-silent'], 900))
         zap_ok = record(tools, 'ZAP add-ons update', lambda: run([ZAP_BIN, '-cmd', '-dir', ZAP_CACHE, '-addonupdate'], 900))
         if not sast_configs():
-            print(f'note: no semgrep rule pack in {SAST_RULES}; see README "SAST rules" (license choice is yours)')
+            print(f'note: no SAST rule pack in {SAST_RULES}; see README "SAST rules" (license choice is yours)')
+        if not OPENGREP:
+            print('note: opengrep not found, SAST falls back to semgrep CE (lower precision); see README "SAST rules"')
         return 0 if trivy_ok and grype_ok and nuclei_ok and zap_ok else 2
 
     targets = parse_targets(args.target + (args.scope.read_text().splitlines() if args.scope else []))
@@ -1047,7 +1061,7 @@ def main():
         raise UsageError('--openapi and --header need --target or --scope')
     if any(not re.fullmatch(r'[A-Za-z0-9-]+:\s*\S.*', h) for h in args.header):
         raise UsageError('--header expects "Name: value"')
-    local = LOCAL_STAGES if shutil.which('semgrep') and sast_configs() else LOCAL_STAGES - {'sast'}
+    local = LOCAL_STAGES if shutil.which(SAST_BIN) and sast_configs() else LOCAL_STAGES - {'sast'}
     default = (local if args.code else set()) | (REMOTE_STAGES if targets else set())
     selected = default if args.only is None else set(args.only.split(','))
     if not selected or not selected <= LOCAL_STAGES | REMOTE_STAGES:
