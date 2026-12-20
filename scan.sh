@@ -714,6 +714,14 @@ def js_endpoints(urls, allowed):
     return found
 
 
+def zap_stopped(report):
+    """ZAP ends a scan early on its own (heap nearly full ...) and still writes a report: fail the stage, not 0 alerts."""
+    stop = json.loads(Path(report).read_text()).get('stoppingInsight')
+    if stop:
+        raise ToolError(f"ZAP stopped the scan early: {stop.get('description')} {stop.get('statistic')}; "
+                        'the report is partial (the scan needs more memory or fewer URLs)')
+
+
 def run_tolerant(command, timeout, output, env=None):
     """ZAP and testssl may exit non-zero after a scan that did finish: trust the output file, not the code."""
     try:
@@ -860,9 +868,13 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                            ZAP_AUTH_HEADER_SITE=split(live[0]).hostname)  # host only: ZAP ignores a value with a port
             # systemicLimit: ZAP lists a site-wide issue (cookie flags, CSP ...) on only 5 URLs by default; developers
             # need every affected URL to fix it. The report still shows one row per issue.
-            run_tolerant([ZAP_BIN, '-cmd', '-Xmx1536m', '-dir', work / 'zaphome', '-config', 'alert.systemicLimit=10000',
-                          '-autorun', work / 'zap.yaml'],
+            # A quarter of the RAM, 1.5-4 GB: at 97% heap ZAP stops the scan and writes a report with no alerts
+            ram_mb = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') // 2**20
+            heap = min(4096, max(1536, ram_mb // 4))
+            run_tolerant([ZAP_BIN, '-cmd', f'-Xmx{heap}m', '-dir', work / 'zaphome', '-config',
+                          'alert.systemicLimit=10000', '-autorun', work / 'zap.yaml'],
                          minutes * 60 + 900, out / 'zap.json', env=env)
+            zap_stopped(out / 'zap.json')
         ok = stage('zap', zap) and ok
 
     tls = sorted({f'{split(u).hostname}:{split(u).port or 443}' for u in live if u.startswith('https://')} |
@@ -997,6 +1009,15 @@ time.sleep(120)
         write_json(root / 'meta.json', {'tools': tools})
         assert json.loads((root / 'meta.json').read_text())['tools']['watchdog']['status'] == 'timeout'
         print('self-test: watchdog killed child process group and recorded timeout', flush=True)
+        write_json(root / 'zap.json', {'site': []})
+        zap_stopped(root / 'zap.json')
+        write_json(root / 'zap.json', {'site': [], 'stoppingInsight': {'key': 'insight.memory.usage',
+                                                                       'description': 'Percentage of memory used',
+                                                                       'statistic': 97}})
+        tools = {}
+        record(tools, 'zap', lambda: zap_stopped(root / 'zap.json'))
+        assert tools['zap']['status'] == 'failed', tools
+        print('self-test: a ZAP scan stopped early is a failed stage', flush=True)
     return 0
 
 
