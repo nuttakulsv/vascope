@@ -215,13 +215,9 @@ def sast_configs():
     return [SAST_RULES / lang for lang in SAST_LANGS if (SAST_RULES / lang).is_dir()]
 
 
-def shorten_tokens(text, limit=400):
-    # rule messages can interpolate matched code: long space-free runs (keys, tokens) are cut
-    return re.sub(r'\S{24,}', lambda m: m[0][:4] + '…', str(text or ''))[:limit]
-
-
 def sanitize_semgrep(data):
-    """Allowlist: 'lines', 'metavars', fingerprints and dataflow traces carry source code."""
+    """Allowlist. 'lines', 'metavars', fingerprints and dataflow traces carry source code, and 'message' can
+    interpolate matched code (a hard-coded password, say): only the rule id and its static metadata are kept."""
     results = []
     for r in array(obj(data).get('results')):
         r, extra = obj(r), obj(obj(r).get('extra'))
@@ -231,7 +227,7 @@ def sanitize_semgrep(data):
             'check_id': safe_identifier(r.get('check_id')), 'path': safe_location(r.get('path')),
             'line': safe_line(obj(r.get('start')).get('line')),
             'severity': extra.get('severity') if extra.get('severity') in ('ERROR', 'WARNING', 'INFO') else 'INFO',
-            'message': shorten_tokens(extra.get('message')), 'cwe': strings(cwe)[:5],
+            'cwe': strings(cwe)[:5],
             'confidence': md.get('confidence') if isinstance(md.get('confidence'), str) else None,
             'references': strings(md.get('references'))[:5],
         })
@@ -659,6 +655,9 @@ def scoped_openapi(text, base, allowed):
     while stack:  # servers can also sit on a path or an operation
         node = stack.pop()
         if isinstance(node, dict):
+            # an external $ref could be fetched by the loader; callbacks and links describe other hosts' requests
+            if not str(node.get('$ref', '#')).startswith('#') or {'callbacks', 'links'} & node.keys():
+                return None
             urls += [str(s.get('url', '')) for s in servers(node)]
             stack += node.values()
         elif isinstance(node, list):
@@ -890,7 +889,12 @@ def self_test():
         assert {'nginx/1.25', 'Apache/2.4.62 (Unix)'} == {mask_extracted('nginx/1.25'),
                                                          mask_extracted('Apache/2.4.62 (Unix)')}
         assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
-        print('self-test: secret canary (plain, nested, malformed JSON, nuclei) passed', flush=True)
+        sast = sanitize_semgrep({'results': [{
+            'check_id': 'js.hardcoded-secret', 'path': 'a.js', 'start': {'line': 3}, 'extra': {
+                'message': f'secret `{canary}`', 'lines': canary, 'metavars': {'$X': {'abstract_content': canary}},
+                'severity': 'ERROR', 'metadata': {'cwe': ['CWE-798: Hard-coded Credentials']}}}]})
+        assert canary not in json.dumps(sast) and sast['results'][0]['line'] == 3, sast
+        print('self-test: secret canary (plain, nested, malformed JSON, nuclei, semgrep) passed', flush=True)
         allowed = {origin('https://app.test')}
         assert origin('https://app.test:443/api?q=1') in allowed and origin('http://app.test/x') not in allowed
         assert origin('https://cdn.other.test/app.js') not in allowed and origin('https://app.test:8443/') not in allowed
@@ -903,6 +907,12 @@ def self_test():
             assert scoped_openapi(json.dumps(dict(api, servers=bad)), 'https://app.test', allowed) is None
         nested = dict(api, paths={'/a': {'servers': [{'url': 'http://10.0.0.5'}], 'get': {}}})
         assert scoped_openapi(json.dumps(nested), 'https://app.test', allowed) is None
+        remote = dict(api, paths={'/a': {'get': {'responses': {'200': {'$ref': 'http://10.0.0.5/r.json'}}}}})
+        assert scoped_openapi(json.dumps(remote), 'https://app.test', allowed) is None
+        local = dict(api, paths={'/a': {'get': {'responses': {'200': {'$ref': '#/components/responses/ok'}}}}})
+        assert scoped_openapi(json.dumps(local), 'https://app.test', allowed) is not None
+        hook = dict(api, paths={'/a': {'post': {'callbacks': {'x': {}}}}})
+        assert scoped_openapi(json.dumps(hook), 'https://app.test', allowed) is None
         assert scoped_openapi('openapi: 3.0.1', 'https://app.test', allowed) is None
         import http.server
         import threading

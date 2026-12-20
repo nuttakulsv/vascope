@@ -228,8 +228,11 @@ def load_semgrep(F, path, root):
     for r in json.load(open(path)).get('results', []):
         rule, f, line = r['check_id'], relpath(r['path'], root), r['line']
         cwe = cwe_ids(r.get('cwe') or [])
+        # title from the rule id and its CWE: the rule message can quote matched code, so scan.sh drops it
+        name = rule.rsplit('.', 1)[-1].replace('-', ' ').replace('_', ' ')
+        title = f"{name} ({str(r['cwe'][0]).split(':', 1)[-1].strip()})" if r.get('cwe') else name
         F.add(('Code', f, line, tuple(sorted(cwe)) or rule), 'semgrep', category='Code',
-              title=r.get('message') or rule.rsplit('.', 1)[-1], severity=SAST_SEV.get(r.get('severity'), 'Low'),
+              title=title, severity=SAST_SEV.get(r.get('severity'), 'Low'),
               asset=f'{f}:{line}', evidence=f'semgrep: {rule}', cwe=cwe, refs=r.get('references') or [],
               locs={f'{f}:{line}'},
               description='พบรูปแบบโค้ดที่เสี่ยงจากการวิเคราะห์ source code (SAST) ต้องให้นักพัฒนาตรวจว่าข้อมูลจากผู้ใช้ไปถึงจุดนี้ได้จริง',
@@ -514,7 +517,7 @@ def selftest():
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
     w('zap.json', zap)
     w('semgrep.json', {'results': [
-        {'check_id': 'java.sqli', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR', 'message': 'SQLi',
+        {'check_id': 'java.lang.tainted-sql-string', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR',
          'cwe': ['CWE-89: SQL Injection'], 'references': []}]})
     w('testssl.json', [{'id': 'TLS1', 'ip': 'x.test/10.0.0.1', 'port': '443', 'severity': 'HIGH',
                         'finding': '=HYPERLINK("http://evil.test","x")'}])
@@ -531,6 +534,7 @@ def selftest():
         'SQLi tag did not corroborate'
     code = [r for r in rows if r['category'] == 'Code']
     assert len(code) == 1 and code[0]['asset'] == 'A.java:7' and code[0]['severity'] == 'High', code
+    assert code[0]['title'] == 'tainted sql string (SQL Injection)', code[0]['title']
     from openpyxl import load_workbook
     assert not [c.coordinate for row in load_workbook(path)[FS].iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'

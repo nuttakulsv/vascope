@@ -176,7 +176,7 @@ git clone --depth 1 https://github.com/opengrep/opengrep-rules cache/opengrep-ru
 ./scan.sh --check    # shows "semgrep: <version> (rules opengrep-rules)"
 ```
 
-The report keeps the rule, CWE, file and line; the matched source lines are never copied.
+The report keeps the rule, CWE, file and line. The matched source lines and the rule's message, which can quote code such as a hard-coded password, are never copied.
 
 ## Keeping up with new CVEs
 
