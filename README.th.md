@@ -29,6 +29,8 @@ python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8  
 ./scan.sh --target https://api.example.com --auth-ref "PO-2026-001" \
   --openapi https://api.example.com/api-json --header "Authorization: Bearer $TOKEN" --active   # API ที่ต้อง login
 ./scan.sh --code ./app --target https://app.example.com --auth-ref "..." --only web,secrets
+./scan.sh --code ./app --target https://app.example.com --auth-ref "..." \
+  --previous out/<รอบก่อน>/report.xlsx               # ทดสอบซ้ำหลังแก้ เทียบกับรายงานรอบก่อน
 .venv/bin/python report.py out/<run>                 # ออกรายงานใหม่จากผลดิบเดิม (เขียนทับ report.xlsx)
 ```
 
@@ -42,7 +44,8 @@ python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8  
 - `--header` ใช้สแกนส่วนที่ต้อง login รับค่าผ่าน command line และใส่ซ้ำได้ Katana, Nuclei และ Wapiti อ่าน header จากไฟล์ชั่วคราว ส่วน ZAP รับเฉพาะ header ตัวแรกผ่าน environment variable สำหรับ hostname ของเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
 - URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP, Nuclei หรือ Wapiti ยิง
 - nuclei ปิด OAST (`-ni`) และ Wapiti ตั้ง callback endpoint ของ payload เป็น `http://vascope.invalid/` จึงไม่มี callback ไปยัง server ของบุคคลที่สาม
-- EPSS/KEV ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
+- `--previous` ใช้ตอนทดสอบซ้ำหลังแก้ (เช่น VA Scan ปีละ 2 ครั้งตาม TOR) รายงานจะมีแผ่น "เทียบรอบก่อน" บอกว่าแต่ละข้อ ยังพบ / ใหม่ / แก้แล้ว / ไม่ได้ตรวจรอบนี้ ข้อจะนับว่า "แก้แล้ว" ได้ก็ต่อเมื่อเครื่องมือที่เคยเจอรันสำเร็จในรอบนี้ และ host หรือ source code อยู่ในขอบเขตรอบนี้ สถานะ ยืนยันแล้ว, False positive และ ยอมรับความเสี่ยง จากรอบก่อนจะถูกคงไว้
+- EPSS/KEV และข้อมูลรอบการสนับสนุนจาก endoflife.date ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE และรายการซอฟต์แวร์ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
 - ฐานข้อมูลที่เก่ากว่า 3 วันจะมีคำเตือน และรายงานจะแสดง "DB … เก่า N วัน" ควรตั้ง cron ให้รัน `./scan.sh --update` ทุกวัน
 - Java/Spring ให้ใช้ `--code` ระบุ directory ที่มีไฟล์ JAR หรือ WAR ที่ build แล้ว เช่น `target/` เพื่อให้เห็น dependency ครบกว่าสแกนเฉพาะ `pom.xml`
 
@@ -52,6 +55,7 @@ python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8  
 |---|---|---|
 | Dependency | Trivy (อ่านทั้ง lock file และ package ที่ติดตั้งแล้ว) | Grype (ใช้ SBOM จาก Syft) |
 | Secret | Gitleaks | TruffleHog |
+| รุ่นที่หมดการสนับสนุน (EOL) ของ framework, runtime และ base image | ข้อมูล endoflife.date เทียบกับ SBOM จาก Syft, image ใน Dockerfile และ compose, `.nvmrc`, `.node-version`, `.python-version` | – |
 | Config (Dockerfile, K8s, Terraform) | Trivy | – |
 | Source code ของเราเอง (SAST) | opengrep แบบตามข้อมูลข้ามฟังก์ชัน + rule Java ของ VAScope เอง (ถ้าไม่มี opengrep จะใช้ Semgrep CE แทน ดู "SAST rules" ใน README.md) | – |
 | Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และเมื่อใส่ `--active` จะใช้ DAST ตรวจ URL ที่ค้นพบและมี query string กับ OpenAPI ที่เข้าเงื่อนไขข้างต้น); Wapiti (ตรวจ SQL/XPath injection, path traversal และ LDAP injection เมื่อใส่ `--active`) |
@@ -59,6 +63,10 @@ python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8  
 | TLS | testssl.sh | – |
 
 template ของ VAScope ตรวจ URL หลักของเว็บ, URL ที่ค้นพบ และ directory แม่ รวมกันสูงสุด 2,000 รายการ
+
+การตรวจ EOL ให้ High เมื่อผู้พัฒนาหยุดออกแพตช์ความปลอดภัยแล้ว และ Low เมื่อจะหยุดภายใน 2 ปีนับจากวันที่สแกน รุ่นที่อายุสั้นอยู่แล้วอย่าง Spring Boot จะถูกแจ้งเฉพาะเมื่อมีรุ่นใหม่กว่าที่ได้รับการสนับสนุนนานกว่า รุ่นล่าสุดจึงไม่ถูกแจ้ง
+ข้อจำกัด: ตรวจได้เฉพาะสิ่งที่อยู่ใน source tree ไม่เห็นรุ่น Java ที่ server ใช้ (`pom.xml` ไม่ได้ระบุผู้ผลิต JDK) และไม่เห็น OS ของ server ถ้าต้องการให้ครอบคลุม ให้ใช้ `--code` ชี้ไปที่ image หรือ build output ที่ deploy จริง
+SBOM (`sbom.cdx.json` แบบ CycloneDX) เก็บไว้ในโฟลเดอร์ผล ใช้ต่อกับ Dependency-Track หรือออกรายงานใหม่ได้
 
 Wapiti ต้องใช้ Python 3.12 ขึ้นไป ติดตั้งตามคำสั่งด้านบนได้ทั้ง macOS และ Linux เมื่อใส่ `--active` จะรันต่อจาก ZAP
 ระบบจะค้นหา Wapiti ใน `PATH` แล้วจึงตรวจ `cache/wapiti/bin/wapiti` หรือกำหนด executable โดยตรงผ่าน `VASCOPE_WAPITI`
@@ -230,6 +238,11 @@ VAScope ปิดการทดสอบว่า key ยังใช้ได�
 - รายชื่อเครื่องมือ + เวอร์ชัน + วันที่ของฐานข้อมูลช่องโหว่ (Greenbone feed, Nuclei templates, Trivy DB) เพื่อให้ทำซ้ำได้
 - ข้อจำกัด: สิ่งที่ไม่ได้สแกน, VA ไม่ใช่ pentest, ผลถูกต้อง ณ วันที่สแกนเท่านั้น
 - ผลการสแกนซ้ำหลังแก้
+
+รายงานของ VAScope มีคอลัมน์ OWASP Top 10:2025 ที่จับคู่จาก CWE ตามตารางทางการของ OWASP และหน้าสรุปนับจำนวนแยกตามหมวดและระดับ
+Dependency และ EOL จัดเป็น A03 (Software Supply Chain Failures), Config ที่ไม่มี CWE เป็น A02 และ TLS เป็น A04
+ส่วนผลการสแกนซ้ำหลังแก้ ได้จาก `--previous` (แผ่น "เทียบรอบก่อน")
+scanner ตรวจหมวด A01 (สิทธิ์ตามบทบาท, IDOR), A06, A09 และ A10 ได้เพียงบางส่วน ถ้าลูกค้าต้องการผลทดสอบตาม OWASP Top 10 ต้องให้คนตรวจหมวดเหล่านี้เพิ่ม
 
 ---
 

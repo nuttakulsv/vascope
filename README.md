@@ -18,6 +18,8 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 - **Cross-checked findings.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP, Nuclei and Wapiti for web and APIs. Wapiti's heuristic findings have *low* confidence (`ต่ำ`) and are excluded from corroboration. Confidence is *high* when two or more tools agree or ZAP's confidence is Medium or higher. Other findings are marked *needs review*. Review status starts as unconfirmed and is set by the reviewer.
 - **Measured, not claimed.** Detection rates on OWASP Benchmark and OWASP Juice Shop are published with the scripts that produce them, next to the published numbers for commercial tools: see [BENCHMARK.md](BENCHMARK.md). Tools that did not improve the measured result were left out.
 - **Ranked by what attackers actually use.** VAScope includes CVSS and [EPSS](https://www.first.org/epss/) scores when available and flags CVEs in the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog. Missing scores stay blank. CISA KEV entries sort to the top, followed by severity, then EPSS.
+- **OWASP Top 10 and end-of-life checks.** Every finding is mapped to its OWASP Top 10:2025 category from its CWE, using OWASP's own mapping, and the summary counts findings by category. Frameworks, runtimes and base images whose vendor has stopped security patches, or will within two years, are reported from [endoflife.date](https://endoflife.date) data.
+- **Retests.** `--previous` compares a scan with the earlier report: each finding is still found, new, fixed, or not checked this round, and the reviewer's verdicts carry over.
 - **Single-page apps and APIs are covered too.** Routes are pulled out of JavaScript bundles, including template literals, and fed to ZAP. An OpenAPI or Swagger spec (`--openapi`) gives ZAP every documented operation, and `--header` scans behind a login.
 - **Safe by default.**
   - No attack payloads unless you pass `--active`.
@@ -25,7 +27,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
   - Crawled and JS-extracted URLs are cut down to the authorized origins before anything active or authenticated touches them.
   - Nuclei disables out-of-band callbacks, and Wapiti's payload callback endpoint is set to `http://vascope.invalid/`, so neither sends callbacks to third-party servers.
 - **Secret filtering.** VAScope removes raw secret values from Gitleaks and TruffleHog findings, drops matched SAST source text and masks selected Nuclei evidence. A canary self-test checks these filters. Treat scan artifacts as sensitive.
-- **Client data stays local.** The EPSS and KEV feeds are downloaded whole and cached, so your client's CVE list is never sent to anyone.
+- **Client data stays local.** The EPSS, KEV and endoflife.date data are downloaded whole and cached, so your client's CVE and software lists are never sent to anyone.
 - **Reproducible.** The report records every tool's version, its vulnerability database date, a staleness warning, the run status of each stage and the scan window.
 - **Hard to break.**
   - Every tool runs under a watchdog with its own process group and deadline.
@@ -39,6 +41,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 |---|---|---|---|
 | Dependencies (npm, pnpm, yarn, Maven, Gradle, PyPI, Go, jars, …) | Trivy | Grype (on a Syft SBOM) | CVE/GHSA, installed and fixed version, CVSS, EPSS, KEV |
 | Leaked secrets | Gitleaks | TruffleHog | rule, file and line, never the secret itself |
+| End-of-life versions (frameworks, runtimes, base images) | endoflife.date data on the Syft SBOM, Dockerfile and compose images, `.nvmrc`, `.node-version`, `.python-version` | – | support cycle, end date, newer cycle to move to |
 | Infrastructure as code (Dockerfile, Kubernetes, Terraform) | Trivy | – | misconfiguration ID, file, fix |
 | Your own source code (SAST) | opengrep with intra-file taint analysis and VAScope's own Java rules; Semgrep CE as fallback (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
 | Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; with `--active`, DAST on discovered URLs with query strings and eligible OpenAPI specs); Wapiti (SQL/XPath, path traversal and LDAP injection tests with `--active`) | CWE, URL, parameter, evidence |
@@ -46,6 +49,8 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 | TLS | testssl.sh | – | protocol, cipher and certificate issues |
 
 VAScope's custom Nuclei templates cover up to 2,000 site roots, discovered URLs and parent directories combined.
+
+The end-of-life check sees what is in the source tree. It does not see the Java version a server runs, which `pom.xml` does not pin to a vendor, or a server's operating system. Scan the deployed image or build output with `--code` to include those packages. Short-lived cycles such as Spring Boot's are reported only when a newer cycle is supported longer, so the newest release is never flagged.
 
 ## Quick start
 
@@ -91,9 +96,13 @@ different executable; an invalid override stops the run with an error.
 # Everything in one report, or only some stages
 ./scan.sh --code ./app --target https://staging.example.com --auth-ref "PO-2026-001" --only web,secrets
 
+# Retest after fixes: same scope, compared with the earlier report
+./scan.sh --code ./app --target https://staging.example.com --auth-ref "PO-2026-001" \
+  --previous out/20261219T120000Z/report.xlsx
+
 # Rebuild the report from an earlier run's raw output (fresh EPSS/KEV data)
 # This overwrites report.xlsx: review a copy, not the original
-.venv/bin/python report.py out/20261219T120000Z
+.venv/bin/python report.py out/20261219T120000Z [--previous earlier/report.xlsx]
 ```
 
 | Option | Meaning |
@@ -107,6 +116,7 @@ different executable; an invalid override stops the run with an error.
 | `--rate N` | Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging targets. Keep the default on client production systems unless the owner agrees. |
 | `--openapi URL\|FILE` | import an OpenAPI/Swagger spec into ZAP. With `--active`, VAScope builds one scoped OpenAPI 3 JSON spec for Nuclei DAST and Wapiti. The spec needs in-scope servers and no server URL variables, external references, callbacks or links. A remote spec must also be on an authorized origin. Wapiti uses the spec for the first live target. |
 | `--header "Name: value"` | repeatable command-line argument (e.g. a bearer token or cookie). Katana, Nuclei and Wapiti read the headers from a temporary file. ZAP receives only the first header via its environment, scoped to the first live target's hostname. |
+| `--previous XLSX` | earlier `report.xlsx` of the same scope. A finding counts as fixed only when a tool that found it ran successfully this round and its host or source tree was in scope; anything else is "not checked this round". Statuses confirmed, false positive and risk accepted carry over. |
 | `--only LIST` | subset of `trivy,grype,secrets,sast,network,web,tls` |
 | `--out DIR` | empty output folder (default `out/<UTC time>`) |
 | `--check` / `--update` / `--self-test` | tool check, database refresh, built-in safety tests |
@@ -115,19 +125,25 @@ Exit code: `0` complete, `2` finished with a stage that failed or timed out (the
 
 ## The report
 
-`report.xlsx` has two sheets. Labels are in Thai, the language of the original users. Scanner-supplied content is generally in English, and VAScope generates additional titles, evidence, descriptions and remediation advice in Thai.
+`report.xlsx` has two sheets, three with `--previous`. Labels are in Thai, the language of the original users. Scanner-supplied content is generally in English, and VAScope generates additional titles, evidence, descriptions and remediation advice in Thai.
 
 - **Summary:**
   - Targets, authorization reference, source path and scan window
   - Severity × category counts, built from live formulas so they update as reviewers edit the list
   - Needs-review count and CISA KEV count
+  - Counts by OWASP Top 10:2025 category and severity
   - Each tool with its version, database date and run status
   - A legend
 - **Findings:** one row per finding, most urgent first. Severity is colored, filters are on, and the header and key columns stay in view. Columns:
   - Basics: number, severity, category, title, affected asset, description, evidence, remediation
-  - Identifiers and scores: CVE/advisory, CWE, CVSS, EPSS, CISA KEV
+  - Identifiers and scores: CVE/advisory, CWE, OWASP Top 10:2025 category, CVSS, EPSS, CISA KEV
   - Review: tools that found it, confidence (low for Wapiti's heuristic findings based on response changes, high if two or more tools agree or ZAP confidence is Medium or higher, needs review otherwise), and a status dropdown (unconfirmed, confirmed, false positive, fixed, risk accepted). Low-confidence findings are included in the needs-review count.
   - References
+- **Retest** (with `--previous`): every finding of both rounds as still found, new, fixed, or not checked this round, with its earlier status. The summary counts each.
+
+The OWASP category comes from the CWE. Vulnerable and end-of-life components count as A03 (software supply chain), misconfigurations without a CWE as A02 and TLS findings as A04. Scanners only partly cover A01 (role-based access control, IDOR), A06, A09 and A10: an OWASP Top 10 test for a client still needs manual checks there.
+
+The SBOM (`sbom.cdx.json`, CycloneDX) stays in the output folder for Dependency-Track or a later rebuild.
 
 Download a real one: **[docs/sample-report.xlsx](docs/sample-report.xlsx)**. It comes from a scan of OWASP Juice Shop, an application built to be insecure.
 
@@ -226,7 +242,7 @@ You do not change code when a CVE is published. You refresh data:
 | Grype DB | `./scan.sh --update` | daily |
 | Nuclei templates | `./scan.sh --update` | weekly releases |
 | ZAP add-ons and rules | `./scan.sh --update` | occasional |
-| EPSS, CISA KEV | automatic, cached for 24 h | daily |
+| EPSS, CISA KEV, endoflife.date | automatic, cached for 24 h | daily; end-of-life dates as vendors announce them |
 
 If a database is more than 3 days old, a warning is printed and the report shows `DB … เก่า N วัน` ("N days old"). Schedule the refresh, for example with cron:
 

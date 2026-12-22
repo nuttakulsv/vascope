@@ -518,7 +518,7 @@ def prepare_output(path):
 
 
 def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30, rate=50,
-         wapiti_minutes=None):
+         wapiti_minutes=None, previous=None):
     check_report()
     started = datetime.now().strftime('%Y-%m-%d %H:%M')
     needed = [name for name in SCANNERS if name in selected or
@@ -567,20 +567,19 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
         partial |= not stage('trivy', trivy)
 
     if 'grype' in selected:
-        with tempfile.TemporaryDirectory(prefix='va-scan-') as temp:
-            sbom = Path(temp) / 'sbom.cdx.json'
-            syft_ok = stage('syft', lambda: scan_json([
-                'syft', 'scan', f'dir:{code}', '--select-catalogers', '+javascript-package-cataloger',
-                '--parallelism', '2', '--quiet', '-o', 'cyclonedx-json',
-            ], 600, sbom, sanitize_sbom))
-            if syft_ok:
-                partial |= not stage('grype', lambda: scan_json([
-                    'grype', f'sbom:{sbom}', '--quiet', '-o', 'json',
-                ], 900, out / 'grype.json', sanitize_grype))
-            else:
-                tools['grype'] = {'status': 'failed', 'duration_sec': 0}
-                print('grype: failed - coverage failure: no usable Syft SBOM', flush=True)
-                partial = True
+        sbom = out / 'sbom.cdx.json'  # kept: report.py checks it for end-of-life versions
+        syft_ok = stage('syft', lambda: scan_json([
+            'syft', 'scan', f'dir:{code}', '--select-catalogers', '+javascript-package-cataloger',
+            '--parallelism', '2', '--quiet', '-o', 'cyclonedx-json',
+        ], 600, sbom, sanitize_sbom))
+        if syft_ok:
+            partial |= not stage('grype', lambda: scan_json([
+                'grype', f'sbom:{sbom}', '--quiet', '-o', 'json',
+            ], 900, out / 'grype.json', sanitize_grype))
+        else:
+            tools['grype'] = {'status': 'failed', 'duration_sec': 0}
+            print('grype: failed - coverage failure: no usable Syft SBOM', flush=True)
+            partial = True
 
     if 'secrets' in selected:
         partial |= not stage('gitleaks', lambda: scan_json([
@@ -619,7 +618,7 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
     write_json(out / 'meta.json', meta)
 
     def report():
-        run([REPORT_PYTHON, HERE / 'report.py', out], 300)
+        run([REPORT_PYTHON, HERE / 'report.py', out, *(['--previous', previous] if previous else [])], 300)
         if not (out / 'report.xlsx').is_file():
             raise ToolError('report.xlsx missing')
 
@@ -1253,6 +1252,9 @@ def main():
     parser.add_argument('--rate', type=int, default=50, metavar='N',
                         help='Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging '
                              'targets. Keep the default on client production systems unless the owner agrees.')
+    parser.add_argument('--previous', type=Path, metavar='XLSX',
+                        help='earlier report.xlsx of the same scope: the report then marks each finding still '
+                             'found, new, fixed or not checked, and keeps the reviewer statuses')
     parser.add_argument('--header', action='append', default=[],
                         help='"Name: value" (repeatable command-line argument, e.g. a bearer token); '
                              'Katana, Nuclei and Wapiti read headers from a temporary file, ZAP takes only the first '
@@ -1303,6 +1305,8 @@ def main():
         raise UsageError('--rate expects 1 to 1000')
     if (args.openapi or args.header) and not targets:
         raise UsageError('--openapi and --header need --target or --scope')
+    if args.previous is not None and not args.previous.is_file():
+        raise UsageError('--previous must name an existing report.xlsx')
     if any(not re.fullmatch(r'[A-Za-z0-9-]+:\s*\S.*', h) for h in args.header):
         raise UsageError('--header expects "Name: value"')
     local = LOCAL_STAGES if shutil.which(SAST_BIN) and sast_configs() else LOCAL_STAGES - {'sast'}
@@ -1316,7 +1320,8 @@ def main():
     out = args.out if args.out is not None else HERE / 'out' / stamp
     return scan(args.code.resolve() if args.code else None, out.absolute(), selected, targets,
                 (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header),
-                args.active_minutes, args.rate, args.wapiti_minutes)
+                args.active_minutes, args.rate, args.wapiti_minutes,
+                args.previous.resolve() if args.previous else None)
 
 
 def interrupted(signum, frame):
