@@ -10,7 +10,7 @@ finished, versions) โดย semgrep.json อาจเป็นผลจาก 
 รุ่นที่หมดการสนับสนุน (EOL) ตรวจจาก sbom.cdx.json และ Dockerfile, compose, .nvmrc ใน code_path
 --previous เทียบกับรายงานรอบก่อนสำหรับการทดสอบซ้ำ: ยังพบ / ใหม่ / แก้แล้ว / ไม่ได้ตรวจรอบนี้
 """
-import gzip, html, json, os, re, sys, tempfile, time, urllib.request, zipfile
+import gzip, html, json, os, re, stat, sys, tempfile, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
@@ -345,7 +345,8 @@ def load_feeds(cves):
 
 VERSION_FILES = {'.nvmrc': 'nodejs', '.node-version': 'nodejs', '.python-version': 'python'}
 PRUNE = {'node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'target', '.venv', 'venv', '__pycache__'}
-IMAGE = re.compile(r'^\s*(?:FROM\s+(?:--platform=\S+\s+)?|image:\s*["\']?)([^\s"\'#]+)', re.M | re.I)
+# [ \t], not \s: a match must stay on one line, or blank lines make the search quadratic
+IMAGE = re.compile(r'^[ \t]*(?:FROM[ \t]+(?:--platform=\S+[ \t]+)?|image:[ \t]*["\']?)([^\s"\'#]+)', re.M | re.I)
 
 
 def eol_data():
@@ -369,6 +370,16 @@ def image_keys(ref):
     return [f"pkg:docker/{'/'.join(parts)}"] + ([f'name:{parts[1]}'] if parts[0] == 'library' else []), tag
 
 
+def small_text(path, limit):
+    """the start of a regular file in the scanned tree; None for a link, device or FIFO planted there"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, errors='replace') as fh:
+        return fh.read(limit) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+
+
 def components(out, root):
     """(lookup keys, version, where) for SBOM packages, Dockerfile and compose images, and runtime version files"""
     p = os.path.join(out, 'sbom.cdx.json')
@@ -388,10 +399,11 @@ def components(out, root):
         for name in files:
             path, low = os.path.join(d, name), name.lower()
             if name in VERSION_FILES:
-                yield [f'name:{VERSION_FILES[name]}'], open(path, errors='replace').readline().strip(), relpath(path, root)
+                text = small_text(path, 200) or ''
+                yield [f'name:{VERSION_FILES[name]}'], (text.splitlines() or [''])[0].strip(), relpath(path, root)
             elif low.startswith('dockerfile') or low.endswith('.dockerfile') or \
                     re.fullmatch(r'(docker-)?compose[\w.-]*\.ya?ml', low):
-                for ref in IMAGE.findall(open(path, errors='replace').read()):
+                for ref in IMAGE.findall(small_text(path, 1 << 20) or ''):
                     if hit := image_keys(ref):
                         yield hit[0], hit[1], f'{relpath(path, root)} ({ref})'
 
@@ -500,6 +512,7 @@ COL = {name: get_column_letter(i) for name, i in IDX.items()}
 STATUS = ['ยังไม่ยืนยัน', 'ยืนยันแล้ว', 'False positive', 'แก้แล้ว', 'ยอมรับความเสี่ยง']
 KEEP = ('ยืนยันแล้ว', 'False positive', 'ยอมรับความเสี่ยง')  # reviewer verdicts carried over by --previous
 CS = 'เทียบรอบก่อน'
+MODE = 'โหมดสแกนเว็บ'  # read back by --previous: a web finding is fixed only under equal or wider coverage
 DIFF = ['ยังพบ', 'ใหม่', 'แก้แล้ว', 'ไม่ได้ตรวจรอบนี้']
 LEGEND = [
     ('Critical', 'ถูกโจมตีได้ง่ายและกระทบรุนแรง ต้องแก้ทันที'),
@@ -633,6 +646,7 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
                          ('ข้อมูล EPSS', info.get('epss', 'ไม่ได้ดึงข้อมูล')),
                          ('ข้อมูล CISA KEV', info.get('kev', 'ไม่ได้ดึงข้อมูล')),
                          ('ข้อมูล EOL', info.get('eol', 'ไม่ได้ตรวจ')),
+                         *([(MODE, web_mode(meta))] if meta.get('targets') else []),
                          *([('รายงานรอบก่อน', info['previous'])] if 'previous' in info else [])]:
         line(r, label, value)
         literal(ss.cell(r, 2))
@@ -709,6 +723,15 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
     wb.save(path)
 
 
+def web_mode(meta):
+    return f"{'active' if meta.get('active') else 'passive'} / " \
+           f"{'authenticated' if meta.get('authenticated') else 'unauthenticated'}"
+
+
+def overlap(a, b):
+    return not a or not b or bool(set(a.split(', ')) & set(b.split(', ')))
+
+
 def compare(rows, previous, ran, meta):
     """each finding against an earlier report.xlsx: still found, new, fixed, or not checked this round"""
     from openpyxl import load_workbook
@@ -716,6 +739,9 @@ def compare(rows, previous, ran, meta):
     sheet = wb[FS].iter_rows(values_only=True)
     ix = {name: i for i, name in enumerate(next(sheet))}
     pool = [v for v in sheet if v[ix['ประเภท']]]
+    # a report without the line (older VAScope) may have been active and authenticated: assume it was
+    before = next((str(r[1]) for r in wb['สรุป'].iter_rows(max_col=2, values_only=True) if r[0] == MODE), None) \
+        if 'สรุป' in wb.sheetnames else None
     wb.close()
     # titles repeat (one package's CVEs, ZAP's and Wapiti's SQL Injection), so match on advisory and tools first,
     # then looser, a whole pass per level so a loose match never takes a row another finding matches exactly
@@ -724,24 +750,34 @@ def compare(rows, previous, ran, meta):
     for n in (5, 4, 3):
         for i, f in enumerate(rows):
             if i not in found:
-                want = (f['category'], f['title'], f['asset'], advisories(f), ', '.join(sorted(f['tools'])))[:n]
-                v = next((v for v in pool if tuple(v[ix[c]] or '' for c in cols[:n]) == want), None)
+                want = (f['category'], f['title'], f['asset'], advisories(f), ', '.join(sorted(f['tools'])))
+                # the loosest level still needs a shared advisory, so a different CVE never inherits a verdict
+                v = next((v for v in pool if tuple(v[ix[c]] or '' for c in cols[:n]) == want[:n]
+                          and overlap(v[ix['CVE / Advisory']] or '', want[3])), None)
                 if v is not None:
                     pool.remove(v)
-                    found[i] = v
+                    found[i] = v, n
     diff = []
     for i, f in enumerate(rows):
-        v = found.get(i)
-        if v and v[ix['สถานะ']] in KEEP:
+        v, n = found.get(i, (None, 0))
+        if v and n >= 4 and v[ix['สถานะ']] in KEEP:  # verdicts carry over only on the same advisories
             f['status'] = v[ix['สถานะ']]
         diff.append(('ยังพบ' if v else 'ใหม่', f['severity'], f['category'], f['title'], f['asset'],
                      v[ix['สถานะ']] if v else None))
-    hosts = {urlparse(t if '://' in t else '//' + t).hostname for t in meta.get('targets') or []}
+    targets = meta.get('targets') or []
+    hosts = {urlparse(t if '://' in t else '//' + t).hostname for t in targets}
+    sites = {hostport(t) for t in targets}  # a bare host is probed on any web port: its host alone is in scope
+    bare = {urlparse('//' + t).hostname for t in targets if '://' not in t and not urlparse('//' + t).port}
+    was = (before or 'active / authenticated').split(' / ')
+    covers = (meta.get('active') or was[0] != 'active') and (meta.get('authenticated') or was[-1] != 'authenticated')
     for v in pool:
         # fixed only when a tool that found it ran cleanly over the same scope; anything else is not proof
         cat, asset = v[ix['ประเภท']], str(v[ix['Asset ที่พบ']])
         tools = {t.strip() for t in str(v[ix['เครื่องมือที่พบ']] or '').split(',')}
-        scope = asset.rsplit(':', 1)[0] in hosts if cat in ('Web', 'Network', 'TLS') else bool(meta.get('code_path'))
+        if cat == 'Web':
+            scope = covers and (asset in sites or asset.rsplit(':', 1)[0] in bare)
+        else:
+            scope = asset.rsplit(':', 1)[0] in hosts if cat in ('Network', 'TLS') else bool(meta.get('code_path'))
         diff.append(('แก้แล้ว' if tools & ran and scope else 'ไม่ได้ตรวจรอบนี้', v[ix['ระดับ']], cat, v[ix['เรื่อง']],
                      asset, v[ix['สถานะ']]))
     return sorted(diff, key=lambda d: (DIFF.index(d[0]), SEV.index(d[1]) if d[1] in SEV else len(SEV)))
@@ -768,9 +804,14 @@ def build(out, previous=None):
     rows = finalize(F, epss, kev)
     diff = None
     if previous:
-        status = meta.get('tools') or {}
-        ran = {t for t in tools if status.get(t, {}).get('status', 'success') == 'success'}
+        # a scan.sh run records every stage: a tool it does not list did not run. Raw output without
+        # meta.json has no statuses, so the outputs present are all there is to go on.
+        status = meta.get('tools')
+        ran = {t for t in tools if not status or status.get(t, {}).get('status') == 'success'}
         ran |= {'opengrep'} if 'semgrep' in ran else set()  # the SAST stage is keyed semgrep whichever engine ran
+        # end-of-life findings come from the SBOM and the source tree: both must be there this round
+        eol_full = os.path.exists(os.path.join(out, 'sbom.cdx.json')) and os.path.isdir(meta.get('code_path') or '')
+        ran = ran - {'endoflife.date'} | ({'endoflife.date'} if 'endoflife.date' in tools and eol_full else set())
         try:
             diff = compare(rows, previous, ran, meta)
             info['previous'] = os.path.basename(previous)
@@ -870,7 +911,8 @@ def selftest():
                         'finding': '=HYPERLINK("http://evil.test","x")'}])
     w('meta.json', {'code_path': src, 'targets': ['https://x.test/'],
                     'versions': {'semgrep': 'opengrep 2.2.0 (rules: VAScope)'},
-                    'tools': {'semgrep': {'status': 'success'}, 'nmap': {'status': 'timeout'}}})
+                    'tools': {**{t: {'status': 'success'} for t in ('trivy', 'syft', 'grype', 'semgrep', 'zap')},
+                              'nmap': {'status': 'timeout'}}})
     path, rows = build(d)
     dep = [r for r in rows if r['asset'] == 'a@1.0']
     assert len(dep) == 1 and dep[0]['tools'] == {'trivy', 'grype'} and dep[0]['severity'] == 'Critical', dep
@@ -941,6 +983,8 @@ def selftest():
             row[IDX['สถานะ'] - 1].value = 'False positive'
         if row[IDX['CVE / Advisory'] - 1].value == 'CVE-2099-0012':
             row[IDX['สถานะ'] - 1].value = 'ยอมรับความเสี่ยง'
+        if row[IDX['CVE / Advisory'] - 1].value == 'CVE-2099-0011':  # same title, another CVE last round
+            row[IDX['CVE / Advisory'] - 1].value, row[IDX['สถานะ'] - 1].value = 'CVE-2099-0013', 'False positive'
     blank = [None] * len(COLS)
     for cat, title, asset, tools in (('Web', 'Old XSS', 'x.test:443', 'zap'), ('Web', 'Other host', 'z.test:443', 'zap'),
                                      ('Network', 'Port เปิดอยู่: 22/tcp', 'x.test:22', 'nmap'),
@@ -962,7 +1006,27 @@ def selftest():
     assert same == {'CVE-2099-0011': None, 'CVE-2099-0012': 'ยอมรับความเสี่ยง'}, same
     assert all('status' not in r for r in rows if r['title'] not in ('ZAP-only SSRF', 'c@1.0: same title'))
     states = [r[0] for r in lw(path)[CS].iter_rows(min_row=2, values_only=True) if r[3] == 'c@1.0: same title']
-    assert states == ['ยังพบ', 'ยังพบ'], states
+    assert states == ['ยังพบ', 'ใหม่', 'แก้แล้ว'], states
+
+    # an active round followed by a passive one proves nothing about active findings; nor does a round without the SBOM
+    wb = lw(prev)
+    next(r for r in wb['สรุป'].iter_rows() if r[0].value == MODE)[1].value = 'active / unauthenticated'
+    wb.save(prev)
+    os.remove(os.path.join(d, 'sbom.cdx.json'))
+    path, rows = build(d, prev)
+    diff = {r[3]: r[0] for r in lw(path)[CS].iter_rows(min_row=2, values_only=True)}
+    assert diff['Old XSS'] == 'ไม่ได้ตรวจรอบนี้' and diff['old bug'] == 'แก้แล้ว', diff
+    assert next(v for k, v in diff.items() if k.startswith('Next.js 14')) == 'ไม่ได้ตรวจรอบนี้', diff
+    assert next(v for k, v in diff.items() if k.startswith('Node.js 18')) == 'ยังพบ', diff
+
+    # Dockerfile and version files are read only when regular, and only their start
+    os.symlink('/dev/zero', os.path.join(src, 'Dockerfile.zero'))
+    os.mkfifo(os.path.join(src, '.node-version'))
+    w('src/compose.yml', '\n' * 200000 + 'image: node:16\n')
+    t0 = time.time()
+    found = list(components(d, src))
+    assert time.time() - t0 < 5, 'reading the scanned tree stalled'
+    assert any(k == ['pkg:docker/library/node', 'name:node'] and v == '16' for k, v, _ in found), found
 
     # a broken earlier file or end-of-life dataset is reported on the summary sheet; the report is still written
     w('not-a-report.xlsx', 'plain text')
