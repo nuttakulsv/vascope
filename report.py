@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -358,10 +359,12 @@ def eol_data():
 
 
 def image_keys(ref):
-    """docker image reference -> (lookup keys, tag); None without a usable tag"""
+    """docker image reference -> (lookup keys, tag); the tag is '' when unknown: none, latest or a build variable"""
     path, _, tag = ref.split('@')[0].rpartition(':')
-    if not path or '/' in tag or '$' in ref or tag == 'latest':
-        return None
+    if not path or '/' in tag:
+        path, tag = ref.split('@')[0], ''
+    if '$' in ref or tag == 'latest':
+        tag = ''
     parts = path.lower().split('/')
     if len(parts) > 1 and ('.' in parts[0] or ':' in parts[0] or parts[0] == 'localhost'):
         parts = parts[1:]  # registry host
@@ -401,7 +404,7 @@ def components(out, root, skipped):
     if not (root and os.path.isdir(root)):
         return
     real = os.path.realpath(root)
-    for d, dirs, files in os.walk(root):
+    for d, dirs, files in os.walk(root, onerror=lambda e: skipped.append(cut(relpath(str(e.filename), root), 120))):
         dirs[:] = [x for x in dirs if x not in PRUNE]
         for name in files:
             path, low = os.path.join(d, name), name.lower()
@@ -411,11 +414,13 @@ def components(out, root, skipped):
                 continue
             text = small_text(path, real, 1 << 20 if docker else 200)
             if text is None:
-                skipped.append(relpath(path, root))
+                skipped.append(cut(relpath(path, root), 120))
             elif docker:
+                stages = {a.lower() for a in re.findall(r'[ \t]AS[ \t]+([\w.-]+)[ \t]*$', text, re.M | re.I)}
                 for ref in IMAGE.findall(text):
-                    if hit := image_keys(ref):
-                        yield hit[0], hit[1], f'{relpath(path, root)} ({ref})'
+                    if ref.lower() not in stages | {'scratch'}:
+                        keys, tag = image_keys(ref)
+                        yield keys, tag, f'{relpath(path, root)} ({ref})'
             else:
                 yield [f'name:{VERSION_FILES[name]}'], (text.splitlines() or [''])[0].strip(), relpath(path, root)
 
@@ -443,12 +448,15 @@ def load_eol(F, out, root):
         for n in [p['name'], *(p.get('aliases') or [])]:
             index.setdefault(f'name:{n.lower()}', p)
     today, horizon = date.today().isoformat(), (date.today() + timedelta(days=730)).isoformat()
-    checked = 0
-    skipped = []
+    checked, skipped, unsure = 0, [], set()
     for keys, ver, where in components(out, root, skipped):
         p = next((index[k] for k in keys if k in index), None)
-        r = p and release(p, ver)
+        if not p:
+            continue
+        r = release(p, ver)
+        # ${VERSION}, latest, lts/*, or older than every cycle listed: earlier findings cannot be shown fixed
         if not r:
+            unsure.add(p.get('label') or p['name'])
             continue
         checked += 1
         end = r.get('eolFrom')
@@ -476,8 +484,10 @@ def load_eol(F, out, root):
               fix=f"อัปเกรดเป็น {label} {to['name']} หรือใหม่กว่า" if to else
               f'เปลี่ยนไปใช้ซอฟต์แวร์ที่ยังได้รับการสนับสนุนแทน {label}',
               refs=[f"https://endoflife.date/{p['name']}"])
-    note = f", อ่านไม่ได้ {len(skipped)} ไฟล์: {', '.join(skipped[:3])}" if skipped else ''
-    return f"endoflife.date {str(data.get('generated_at', ''))[:10]}: เทียบรุ่นได้ {checked} รายการ{note}", not skipped
+    note = (f", อ่านไม่ได้ {len(skipped)} ไฟล์: {', '.join(skipped[:3])}" if skipped else '') + \
+        (f", เทียบรุ่นไม่ได้: {', '.join(sorted(unsure)[:5])}" if unsure else '')
+    return f"endoflife.date {str(data.get('generated_at', ''))[:10]}: เทียบรุ่นได้ {checked} รายการ{note}", \
+        not skipped, unsure
 
 
 def owasp(f):
@@ -559,6 +569,11 @@ def advisories(f):
     return ', '.join((sorted(f['cve']) or sorted(f['adv']))[:5])
 
 
+def clean(v):
+    """openpyxl refuses control characters, so one in scanner text or a file name would cost the whole report"""
+    return ILLEGAL_CHARACTERS_RE.sub('?', v) if isinstance(v, str) else v
+
+
 def cut(s, n):
     s = str(s or '').strip()
     return s if len(s) <= n else s[:n] + ' …'
@@ -614,7 +629,7 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
                 confidence,
                 f.get('status', STATUS[0]), '\n'.join([r for r in f.get('refs') or [] if r][:3])]
         for c, v in enumerate(vals, 1):
-            literal(style(ws.cell(n + 1, c, v)))
+            literal(style(ws.cell(n + 1, c, clean(v))))
         fill, color = SEV_STYLE[f['severity']]
         style(ws.cell(n + 1, 2), bold=True, fill=fill, color=color)
         ws.cell(n + 1, IDX['CVSS']).number_format = '0.0'
@@ -633,7 +648,7 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
             cs.column_dimensions[c].width = w
         for n, v in enumerate(diff, 2):
             for c, x in enumerate(v, 1):
-                literal(style(cs.cell(n, c, x)))  # rows from the earlier file are data too
+                literal(style(cs.cell(n, c, clean(x))))  # rows from the earlier file are data too
             if v[1] in SEV_STYLE:
                 fill, color = SEV_STYLE[v[1]]
                 style(cs.cell(n, 2), bold=True, fill=fill, color=color)
@@ -647,7 +662,7 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
 
     def line(r, label, value, bold=False):
         style(ss.cell(r, 1, label), bold=True)
-        style(ss.cell(r, 2, value), bold=bold)
+        style(ss.cell(r, 2, clean(value)), bold=bold)
         ss.merge_cells(start_row=r, start_column=2, end_row=r, end_column=wide)
 
     style(ss.cell(1, 1, 'รายงานผลการประเมินช่องโหว่ (Vulnerability Assessment)'), bold=True, size=14, wrap=False)
@@ -719,8 +734,8 @@ def write_xlsx(path, rows, meta, info, tools, diff=None):
         version = meta.get('versions', {}).get(t, '-')
         # the SAST stage keeps the key 'semgrep'; its findings carry the engine that ran ('opengrep 2.2.0 ...')
         label = 'opengrep' if t == 'semgrep' and str(version).startswith('opengrep') else t
-        style(ss.cell(r, 1, label))
-        style(ss.cell(r, 2, version))
+        style(ss.cell(r, 1, clean(label)))
+        style(ss.cell(r, 2, clean(version)))
         ss.merge_cells(start_row=r, start_column=2, end_row=r, end_column=wide - 2)
         bad = status not in ('success', 'imported', 'skipped')
         style(ss.cell(r, wide - 1, status), bold=bad, fill='F4B084' if bad else None)
@@ -754,12 +769,13 @@ def scanned(out):
     up, p = set(), os.path.join(out, 'nmap.xml')
     if os.path.exists(p) and os.path.getsize(p):
         for h in ET.parse(p).getroot().iter('host'):
-            if h.find('status') is not None and h.find('status').get('state') == 'up':
+            # scan.sh runs nmap with -Pn, which marks every host up: only an open port shows it answered
+            if any(s.get('state') == 'open' for s in h.iter('state')):
                 up |= {a.get('addr') for a in h.iter('address')} | {n.get('name') for n in h.iter('hostname')}
     return sites, up
 
 
-def compare(rows, previous, ran, meta, out):
+def compare(rows, previous, ran, meta, out, unsure=()):
     """each finding against an earlier report.xlsx: still found, new, fixed, or not checked this round"""
     from openpyxl import load_workbook
     wb = load_workbook(previous, read_only=True)
@@ -801,8 +817,11 @@ def compare(rows, previous, ran, meta, out):
         tools = {t.strip() for t in str(v[ix['เครื่องมือที่พบ']] or '').split(',')}
         if cat in ('Web', 'TLS'):
             scope = asset in sites and (covers or cat == 'TLS')
+        elif cat == 'Network':  # a port gone from naabu's top-100 sweep of a host that answered
+            scope = asset.rsplit(':', 1)[0] in up and \
+                (meta.get('tools') or {}).get('naabu', {}).get('status') == 'success'
         else:
-            scope = asset.rsplit(':', 1)[0] in up if cat == 'Network' else bool(meta.get('code_path'))
+            scope = bool(meta.get('code_path')) and not (cat == 'EOL' and asset.rsplit(' ', 1)[0] in unsure)
         diff.append(('แก้แล้ว' if tools & ran and scope else 'ไม่ได้ตรวจรอบนี้', v[ix['ระดับ']], cat, v[ix['เรื่อง']],
                      asset, v[ix['สถานะ']]))
     return sorted(diff, key=lambda d: (DIFF.index(d[0]), SEV.index(d[1]) if d[1] in SEV else len(SEV)))
@@ -819,10 +838,10 @@ def build(out, previous=None):
             tools.append(name.split('.')[0])
     epss, kev, info = load_feeds({c for f in F.values() for c in f['cve']})
     # an optional check must not cost the report: a failure is printed and shown on the summary sheet
-    eol_whole = False
+    eol_whole, eol_unsure = False, set()
     try:
         if eol := load_eol(F, out, meta.get('code_path')):
-            info['eol'], eol_whole = eol
+            info['eol'], eol_whole, eol_unsure = eol
             tools.append('endoflife.date')
     except (KeyError, TypeError, AttributeError, ValueError, OSError) as e:
         info['eol'] = f'ตรวจไม่สำเร็จ ({type(e).__name__})'
@@ -840,7 +859,7 @@ def build(out, previous=None):
             os.path.isdir(meta.get('code_path') or '')
         ran = ran - {'endoflife.date'} | ({'endoflife.date'} if 'endoflife.date' in tools and eol_full else set())
         try:
-            diff = compare(rows, previous, ran, meta, out)
+            diff = compare(rows, previous, ran, meta, out, eol_unsure)
             info['previous'] = os.path.basename(previous)
         except Exception as e:  # openpyxl raises many types for a file that is not a VAScope report
             info['previous'] = f'อ่านไม่ได้: {os.path.basename(previous)} ({type(e).__name__})'
@@ -909,7 +928,9 @@ def selftest():
                                   'info': {'name': 'Missing CSP', 'severity': 'info',
                                            'classification': {'cwe-id': ['cwe-693']}}}) + '\n' +
       json.dumps({'template-id': 'sqli-error-based', 'type': 'http', 'matched-at': "https://x.test/s?q=1'",
-                  'info': {'name': 'SQLi', 'severity': 'critical', 'tags': ['sqli', 'dast']}}) + '\n')
+                  'info': {'name': 'SQLi', 'severity': 'critical', 'tags': ['sqli', 'dast']}}) + '\n' +
+      json.dumps({'template-id': 'bell', 'type': 'http', 'matched-at': 'https://x.test/',
+                  'info': {'name': 'Bell\x07 alert', 'severity': 'low'}}) + '\n')
     zap = json.load(open(os.path.join(d, 'zap.json')))
     zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'ZAP SQLi', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
@@ -965,6 +986,7 @@ def selftest():
     assert not [c.coordinate for row in ws.iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'
     confidence = {row[3].value: row[IDX['ความน่าเชื่อถือ'] - 1].value for row in ws.iter_rows(min_row=2)}
+    assert 'Bell? alert' in confidence, 'a control character in scanner text'
     assert confidence['ZAP-only XSS'] == 'สูง: ZAP มั่นใจระดับ Medium'
     assert confidence['ZAP-only SSRF'] == 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
     assert confidence['Possible Path Traversal (unconfirmed)'].startswith('ต่ำ:')
@@ -995,7 +1017,8 @@ def selftest():
     assert {r['owasp'] for r in rows if r['category'] in ('Dependency', 'EOL')} == {'A03 Software Supply Chain Failures'}
     assert {r['owasp'] for r in rows if r['category'] == 'Secret'} == {'A07 Authentication Failures'}
     summary = {row[0].value: row[1].value for row in load_workbook(path)['สรุป'].iter_rows() if row[0].value}
-    assert summary['ข้อมูล EOL'] == 'endoflife.date 2099-01-01: เทียบรุ่นได้ 8 รายการ', summary['ข้อมูล EOL']
+    assert summary['ข้อมูล EOL'] == 'endoflife.date 2099-01-01: เทียบรุ่นได้ 8 รายการ, เทียบรุ่นไม่ได้: Node.js', \
+        summary['ข้อมูล EOL']  # node:${NODE} and node:latest; FROM build names a stage, not an image
     assert summary['A05 Injection'] == f"=COUNTIFS('{FS}'!$K:$K,\"*A05*\",'{FS}'!$B:$B,B$" + \
         str(next(r for r in load_workbook(path)['สรุป'].iter_rows() if r[0].value == 'หมวด')[0].row) + ')'
 
@@ -1016,7 +1039,9 @@ def selftest():
     blank = [None] * len(COLS)
     for cat, title, asset, tools in (('Web', 'Old XSS', 'x.test:443', 'zap'), ('Web', 'Other host', 'z.test:443', 'zap'),
                                      ('Network', 'Port เปิดอยู่: 22/tcp', 'x.test:22', 'nmap'),
-                                     ('Code', 'old bug', 'B.java:1', 'opengrep')):
+                                     ('Code', 'old bug', 'B.java:1', 'opengrep'),
+                                     ('EOL', 'Node.js 16 old', 'Node.js 16', 'endoflife.date'),
+                                     ('EOL', 'Next.js 13 old', 'Next.js 13', 'endoflife.date')):
         v = list(blank)
         for k, x in (('ระดับ', 'High'), ('ประเภท', cat), ('เรื่อง', title), ('Asset ที่พบ', asset),
                      ('เครื่องมือที่พบ', tools), ('สถานะ', 'ยืนยันแล้ว')):
@@ -1029,6 +1054,8 @@ def selftest():
     assert diff['Old XSS'] == 'แก้แล้ว' and diff['old bug'] == 'แก้แล้ว', diff
     assert diff['Other host'] == 'ไม่ได้ตรวจรอบนี้', 'host outside this round counted as fixed'
     assert diff['Port เปิดอยู่: 22/tcp'] == 'ไม่ได้ตรวจรอบนี้', 'tool that timed out counted as fixed'
+    assert diff['Next.js 13 old'] == 'แก้แล้ว', diff
+    assert diff['Node.js 16 old'] == 'ไม่ได้ตรวจรอบนี้', 'Node.js has an image of unknown version this round'
     assert next(r for r in rows if r['title'] == 'ZAP-only SSRF')['status'] == 'False positive'
     same = {min(r['cve']): r.get('status') for r in rows if r['title'] == 'c@1.0: same title'}
     assert same == {'CVE-2099-0011': None, 'CVE-2099-0012': 'ยอมรับความเสี่ยง'}, same
@@ -1053,6 +1080,15 @@ def selftest():
     assert diff['Old XSS'] == 'ไม่ได้ตรวจรอบนี้' and diff['old bug'] == 'แก้แล้ว', diff
     assert next(v for k, v in diff.items() if k.startswith('Next.js 14')) == 'ไม่ได้ตรวจรอบนี้', diff
     assert next(v for k, v in diff.items() if k.startswith('Node.js 18')) == 'ยังพบ', diff
+
+    # nmap -Pn marks every host up: only a host with an open port counts as having answered
+    t = tempfile.mkdtemp()
+    with open(os.path.join(t, 'nmap.xml'), 'w') as fh:
+        fh.write('<nmaprun><host><status state="up" reason="user-set"/><address addr="10.0.0.1"/></host>'
+                 '<host><status state="up" reason="user-set"/><address addr="10.0.0.2"/>'
+                 '<hostnames><hostname name="b.test"/></hostnames><ports><port portid="443">'
+                 '<state state="open" reason="syn-ack"/></port></ports></host></nmaprun>')
+    assert scanned(t) == (set(), {'10.0.0.2', 'b.test'}), scanned(t)
 
     # Dockerfile and version files are read only when regular and inside the tree; the rest is reported unread
     os.symlink('/dev/zero', os.path.join(src, 'Dockerfile.zero'))
