@@ -49,6 +49,14 @@ def zap(data):
                 yield i.get('uri', ''), cwes([a.get('cweid')])
 
 
+def wapiti(data):
+    """Wapiti JSON, raw or sanitized by VAScope."""
+    for name, items in data['vulnerabilities'].items():
+        cwe = cwes(data['classifications'].get(name, {}).get('ref') or {})
+        for i in items:
+            yield i.get('url') or i.get('path', ''), {643} if i.get('info', '').startswith('XPath Injection') else cwe
+
+
 def nuclei(lines):
     for line in lines:
         if line.strip():
@@ -82,6 +90,8 @@ def read(path):
     if path.endswith('.jsonl'):
         return nuclei(text.splitlines())
     data = json.loads(text.lstrip('\ufeff'))
+    if 'classifications' in data and 'vulnerabilities' in data:
+        return wapiti(data)
     return zap(data) if 'site' in data else exported(path) if 'runs' in data else semgrep(data)
 
 
@@ -128,6 +138,14 @@ def selftest():
     open(nj, 'w').write(json.dumps({'matched-at': 'https://h/benchmark/sqli-00/BenchmarkTest00001?x=1',
                                     'info': {'tags': ['sqli', 'dast']}}) + '\n')
     assert dict(identified([nj])) == {'BenchmarkTest00001': {89}}
+    wp = os.path.join(d, 'wapiti.json')
+    json.dump({'classifications': {'SQL Injection': {'ref': {'CWE-89: SQL Injection': 'https://cwe.test/89'}},
+                                   'XPath Injection': {'ref': {'CWE-643: XPath Injection': 'https://cwe.test/643'}}},
+               'vulnerabilities': {'SQL Injection': [{'path': '/BenchmarkTest00001', 'info': 'SQL Injection'},
+                                                     {'path': '/BenchmarkTest00002', 'info': 'XPath Injection via q'}],
+                                   'XPath Injection': [{'url': 'https://h/BenchmarkTest00003', 'heuristic': False}]}},
+              open(wp, 'w'))
+    assert dict(identified([wp])) == {'BenchmarkTest00001': {89}, 'BenchmarkTest00002': {643}, 'BenchmarkTest00003': {643}}
     sarif = os.path.join(d, 'c.sarif')
     json.dump({'runs': [{'tool': {'driver': {'name': 'CodeQL', 'rules': [
         {'id': 'java/weak-cryptographic-algorithm', 'properties': {'tags': ['external/cwe/cwe-327']}}]}},

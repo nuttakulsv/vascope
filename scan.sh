@@ -36,7 +36,7 @@ from urllib.parse import urljoin, urlsplit
 HERE = Path(sys.argv[1])
 REPORT_PYTHON = HERE / '.venv/bin/python'
 SCANNERS = ('trivy', 'syft', 'grype', 'gitleaks', 'trufflehog', 'semgrep')
-REMOTE = ('httpx', 'naabu', 'nmap', 'katana', 'nuclei', 'zap', 'testssl')
+REMOTE = ('httpx', 'naabu', 'nmap', 'katana', 'nuclei', 'zap', 'wapiti', 'testssl')
 ZAP_BIN = os.environ.get('ZAP_BIN', '/Applications/ZAP.app/Contents/Java/zap.sh')
 ZAP_CACHE = HERE / 'cache' / 'zap'  # add-ons refreshed by --update, copied into each run's fresh ZAP home
 STALE_DAYS = 3
@@ -56,7 +56,13 @@ if OPENGREP_OVERRIDE and not OPENGREP:
     sys.exit(f'error: VASCOPE_OPENGREP={OPENGREP_OVERRIDE} is not an executable file')
 SAST_BIN = OPENGREP or 'semgrep'
 SAST_ENGINE = 'opengrep' if OPENGREP else 'semgrep'
-BINARIES = {'zap': ZAP_BIN, 'testssl': 'testssl.sh', 'semgrep': SAST_BIN}
+WAPITI_OVERRIDE = os.environ.get('VASCOPE_WAPITI')
+WAPITI = (shutil.which(WAPITI_OVERRIDE) if WAPITI_OVERRIDE else
+          shutil.which('wapiti') or shutil.which(str(HERE / 'cache' / 'wapiti' / 'bin' / 'wapiti')))
+if WAPITI_OVERRIDE and not WAPITI:
+    sys.exit(f'error: VASCOPE_WAPITI={WAPITI_OVERRIDE} is not an executable file')
+WAPITI_BIN = WAPITI or 'wapiti'
+BINARIES = {'zap': ZAP_BIN, 'wapiti': WAPITI_BIN, 'testssl': 'testssl.sh', 'semgrep': SAST_BIN}
 SAST_LANGS = ('java', 'kotlin', 'scala', 'javascript', 'typescript', 'python', 'go', 'php', 'csharp', 'ruby',
               'rust', 'c', 'swift')
 TARGET_RE = re.compile(r'(?:https?://)?[A-Za-z0-9.-]+(?::\d{1,5})?(?:/\S*)?')
@@ -91,9 +97,11 @@ def terminate_group(process):
         except ProcessLookupError:
             return False
         except PermissionError:
-            # The leader may have exited between poll() and killpg().
+            # The leader may have exited between poll() and killpg(); a zombie in the group also gives EPERM on
+            # macOS while the leader lives: signal the leader alone rather than hide the stage's real error
             if process.poll() is None:
-                raise
+                process.send_signal(sig)
+                return True
             try:
                 os.killpg(process.pid, sig)
                 return True
@@ -395,8 +403,8 @@ def record(tools, name, action, passes=None):
         action()
     except ToolError as exc:
         status, reason = exc.status, str(exc)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        status, reason = 'failed', 'output processing failed (payload suppressed)'
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        status, reason = 'failed', f'output processing failed ({type(exc).__name__}, payload suppressed)'
     duration = round(time.monotonic() - started, 2)
     tools[name] = {'status': status, 'duration_sec': duration}
     if passes:
@@ -432,6 +440,9 @@ def remote_version(name):
 
 
 def version_info(name):
+    if name == 'wapiti':
+        raw = run([WAPITI_BIN, '--version'], 30, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        return safe_identifier(raw.decode().strip().splitlines()[-1].strip())
     if name in REMOTE:
         return remote_version(name)
     commands = {
@@ -517,10 +528,14 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
                (name == 'httpx' and selected & {'web', 'tls'}) or
                (name in ('naabu', 'nmap') and 'network' in selected) or
                (name in ('katana', 'zap') and 'web' in selected) or
+               (name == 'wapiti' and 'web' in selected and active) or
                (name == 'nuclei' and selected & {'web', 'network'}) or
                (name == 'testssl' and 'tls' in selected)]
     versions, unavailable = preflight(needed)
     out = prepare_output(out)
+    if sys.platform == 'darwin' and shutil.which('caffeinate'):  # exits with this process
+        subprocess.Popen(['caffeinate', '-i', '-s', '-w', str(os.getpid())], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f'Output: {out}', flush=True)
     tools = {name: {'status': 'skipped', 'duration_sec': 0} for name in (*SCANNERS, *(REMOTE if targets else ()))}
     partial = False
@@ -648,6 +663,50 @@ def sanitize_nuclei(event):
     return clean
 
 
+def sanitize_wapiti(data, origin):
+    """Keep classifications and findings, excluding requests, curl commands and referers carrying auth headers."""
+    classes, findings = {}, {}
+    for name, items in obj(data['vulnerabilities']).items():
+        for item in array(items):
+            clean = fields(item, 'method path parameter info level module')
+            clean['url'] = origin + clean['path']
+            clean['wstg'] = strings(item.get('wstg'))
+            clean['heuristic'] = clean.get('module') == 'ldap' or clean.get('info', '').startswith('Possible ')
+            if clean.get('info', '').startswith('XPath Injection'):
+                label = 'XPath Injection'
+                classes[label] = {
+                    'desc': 'User input can alter an XPath query and expose or modify its results.',
+                    'sol': 'Use parameterized XPath expressions or safely encode user input.',
+                    'ref': {"CWE-643: Improper Neutralization of Data within XPath Expressions ('XPath Injection')":
+                            'https://cwe.mitre.org/data/definitions/643.html'},
+                }
+            else:
+                label = name
+                classification = obj(data['classifications'][name])
+                classes[label] = dict(fields(classification, 'desc sol'), ref={
+                    k: v for k, v in obj(classification.get('ref') or {}).items() if isinstance(v, str)})
+            findings.setdefault(label, []).append(clean)
+    return {'classifications': classes, 'vulnerabilities': findings}
+
+
+def filter_wapiti(data):
+    # A confirmed injection explains the changed response; prefer a file error over a page hash change.
+    findings = data['vulnerabilities']
+    key = lambda item: (item['url'], item.get('parameter'))
+    confirmed = {key(item) for name, items in findings.items() for item in items
+                 if not item['heuristic'] and (item.get('module') in ('sql', 'exec', 'file') or name == 'XPath Injection')}
+    file_errors = {key(item) for items in findings.values() for item in items
+                   if item['heuristic'] and item.get('module') == 'file'}
+    for name, items in list(findings.items()):
+        findings[name] = [item for item in items if not item['heuristic'] or
+                          (key(item) not in confirmed and
+                           (item.get('module') != 'ldap' or key(item) not in file_errors))]
+        if not findings[name]:
+            del findings[name]
+            del data['classifications'][name]
+    return data
+
+
 SECRETISH = re.compile(r'(?i)pass|secret|token|bearer|basic\s|auth|cookie|session|key|-----BEGIN')
 
 
@@ -733,12 +792,44 @@ def zap_stopped(report):
 
 
 def run_tolerant(command, timeout, output, env=None):
-    """ZAP and testssl may exit non-zero after a scan that did finish: trust the output file, not the code."""
+    """ZAP, Wapiti and testssl may exit non-zero after a scan that did finish: trust the output file, not the code."""
     try:
         run(command, timeout, env=env)
     except ToolError as exc:
         if exc.status == 'timeout' or not Path(output).is_file():
             raise
+
+
+def wapiti_budget(seconds, modules=3):
+    """Wapiti's --max-scan-time bounds only the crawl and the report is written at the very end: without a
+    per-module --max-attack-time the attacks run on past the watchdog and leave nothing. The crawl gets a tenth:
+    it took 47 s on the Benchmark, its attacks most of an hour."""
+    crawl = seconds // 10
+    return crawl, (seconds - crawl) // modules
+
+
+WAPITI_LAUNCHER = '''import runpy, sys
+script, headers = sys.argv[1:3]
+with open(headers) as stream:
+    sys.argv = ['wapiti', *sys.argv[3:], *(a for h in stream.read().splitlines() for a in ('-H', h))]
+runpy.run_path(script, run_name='__main__')
+'''
+
+
+def wapiti_argv(script, args, headers_file=None):
+    if headers_file is None:
+        return [script, *args]
+    try:
+        with open(script, 'rb') as stream:
+            shebang = stream.readline().decode().strip()
+        interpreter = Path(shebang[2:])
+        if (shebang.startswith('#!') and interpreter.is_absolute() and
+                re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', interpreter.name) and
+                interpreter.is_file() and os.access(interpreter, os.R_OK | os.X_OK)):
+            return [interpreter, '-c', WAPITI_LAUNCHER, script, headers_file, *args]
+    except (OSError, UnicodeError):
+        pass
+    raise ToolError('Wapiti headers cannot be passed safely: a Python console script is required')
 
 
 def jsonl_into(items):
@@ -749,7 +840,8 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
     # --header accepts repeatable command-line arguments. Katana and Nuclei read them from a 0600 file
-    # in the work directory, deleted after the run. ZAP gets only the first header through its environment,
+    # in the work directory, deleted after the run. Wapiti reads the same file through its Python launcher.
+    # ZAP gets only the first header through its environment,
     # scoped to the first live target's hostname.
     # httpx only checks that a site is up and gets no header (it cannot read one from a file).
     h = []
@@ -757,7 +849,7 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
         (work / 'headers.txt').write_text('\n'.join(headers) + '\n')
         h = ['-H', work / 'headers.txt']
     (work / 'targets.txt').write_text('\n'.join(targets) + '\n')
-    live, hostports, crawled, endpoints = [], [], set(), []
+    live, hostports, crawled, endpoints, from_js = [], [], set(), [], set()
 
     if selected & {'web', 'tls'}:
         probes = []
@@ -796,9 +888,30 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                                          on_line=lambda line: line.strip() and crawled.add(line.decode().strip()))) and ok
         # Everything later (ZAP import, nuclei DAST, auth headers) sees only URLs on an authorized origin
         allowed = {origin(u) for u in live}
-        endpoints = sorted(u for u in crawled | js_endpoints(crawled | set(live), allowed) if origin(u) in allowed)
+        from_js = {u for u in js_endpoints(crawled | set(live), allowed) if origin(u) in allowed} - crawled
+        endpoints = sorted({u for u in crawled if origin(u) in allowed} | from_js)
         (out / 'endpoints.txt').write_text('\n'.join(endpoints) + '\n')
         coverage.update(urls_crawled=len(crawled), endpoints=len(endpoints))
+
+    # The OpenAPI spec, cut to authorized servers, for Nuclei DAST and Wapiti. Only a spec file or an in-scope
+    # URL, never sent anywhere else. Built once, so one scanner missing does not leave the other without it.
+    if active and openapi and 'web' in selected and live:
+        spec = None
+        if Path(openapi).is_file():
+            spec = scoped_openapi(Path(openapi).read_text(errors='replace'), live[0], allowed)
+        elif origin(openapi) in allowed:
+            request = urllib.request.Request(openapi, headers={'User-Agent': 'va-scan', **{
+                n.strip(): v.strip() for n, _, v in (x.partition(':') for x in headers)}})
+            try:  # no redirects: urllib would carry the auth header to wherever they point
+                with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as r:
+                    spec = scoped_openapi(r.read(20_000_000).decode('utf-8', 'replace'), live[0], allowed)
+            except OSError:
+                spec = None
+        if spec:
+            (work / 'openapi.json').write_text(json.dumps(spec))
+        else:
+            print('note: Nuclei DAST and Wapiti skipped the OpenAPI spec: it needs OpenAPI 3 JSON with every server '
+                  'on an authorized origin (ZAP still imports it)', file=sys.stderr)
 
     if (selected & {'web', 'network'}) and (live or hostports):
         nuclei_passes = {}
@@ -824,28 +937,12 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                 (work / 'dast.txt').write_text('\n'.join(params) + '\n')
                 with timed_pass(nuclei_passes, 'dast'):
                     run([*base, '-l', work / 'dast.txt', '-dast'], 3600, on_line=jsonl_into(findings))
-            # Nuclei DAST on every operation of the spec too: on the OWASP Benchmark it finds SQL injection
-            # ZAP misses (benchmark/). Only a spec file or an in-scope URL, never sent anywhere else.
-            if active and openapi and 'web' in selected and live:
-                spec = None
-                if Path(openapi).is_file():
-                    spec = scoped_openapi(Path(openapi).read_text(errors='replace'), live[0], allowed)
-                elif origin(openapi) in allowed:
-                    request = urllib.request.Request(openapi, headers={'User-Agent': 'va-scan', **{
-                        n.strip(): v.strip() for n, _, v in (x.partition(':') for x in headers)}})
-                    try:  # no redirects: urllib would carry the auth header to wherever they point
-                        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as r:
-                            spec = scoped_openapi(r.read(20_000_000).decode('utf-8', 'replace'), live[0], allowed)
-                    except OSError:
-                        spec = None
-                if spec:
-                    (work / 'openapi.json').write_text(json.dumps(spec))
-                    with timed_pass(nuclei_passes, 'openapi'):
-                        run([*base, '-l', work / 'openapi.json', '-im', 'openapi', '-sfv', '-dast'],
-                            max(3600, minutes * 60), on_line=jsonl_into(findings))
-                else:
-                    print('note: Nuclei DAST skipped the OpenAPI spec: it needs OpenAPI 3 JSON with every server '
-                          'on an authorized origin (ZAP still imports it)', file=sys.stderr)
+            # Nuclei DAST on every operation of the scoped spec too: on the OWASP Benchmark it finds SQL injection
+            # ZAP misses (benchmark/)
+            if (work / 'openapi.json').is_file():
+                with timed_pass(nuclei_passes, 'openapi'):
+                    run([*base, '-l', work / 'openapi.json', '-im', 'openapi', '-sfv', '-dast'],
+                        max(3600, minutes * 60), on_line=jsonl_into(findings))
             with atomic_output(out / 'nuclei.jsonl') as stream:
                 stream.writelines(json.dumps(sanitize_nuclei(f)) + '\n' for f in findings)
         ok = stage('nuclei', nuclei, nuclei_passes) and ok
@@ -889,6 +986,40 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
                          minutes * 60 + 900, out / 'zap.json', env=env)
             zap_stopped(out / 'zap.json')
         ok = stage('zap', zap) and ok
+
+        if active:
+            def wapiti():
+                merged = {'classifications': {}, 'vulnerabilities': {}}
+                seconds = max(300, minutes * 60 // len(live))
+                crawl, per_module = wapiti_budget(seconds)
+                env = dict(os.environ, HOME=str(work), TMPDIR=str(work), PYTHONDONTWRITEBYTECODE='1')
+                for i, target in enumerate(live):
+                    report = work / f'wapiti{i}.json'
+                    # Only the modules that find what ZAP and Nuclei miss on the OWASP Benchmark: LDAP, path traversal
+                    # and XPath (sql). exec and xss found nothing new there and exec's blind payloads were the slowest.
+                    args = ['-u', target, '--scope', 'folder', '-m', 'sql,file,ldap',
+                            '--endpoint', 'http://vascope.invalid/',  # both callback endpoints, never a third-party server
+                            '--max-scan-time', str(crawl), '--max-attack-time', str(per_module),
+                            '--tasks', str(max(1, min(32, rate // 10))), '-t', '10', '--verify-ssl', '0',
+                            '--flush-session', '--store-session', work / 'wapiti-session',
+                            '--no-bugreport', '-f', 'json', '-o', report, '-v', '0']
+                    if i == 0 and (work / 'openapi.json').is_file():
+                        args += ['--swagger', work / 'openapi.json']
+                    # Wapiti crawls links and forms itself; seeding what katana found doubled its work on the
+                    # Benchmark for nothing. Routes read out of JavaScript bundles (SPAs) it cannot see on its own.
+                    for url in sorted(u for u in from_js if origin(u) == origin(target))[:500]:
+                        args += ['-s', url]
+                    run_tolerant(wapiti_argv(WAPITI_BIN, args, work / 'headers.txt' if headers else None),
+                                 seconds + 900, report, env=env)
+                    if not report.is_file():
+                        raise ToolError('Wapiti report missing')
+                    base = '{0.scheme}://{0.netloc}'.format(urlsplit(target))
+                    data = sanitize_wapiti(parse_json(report.read_text()), base)
+                    merged['classifications'].update(data['classifications'])
+                    for name, items in data['vulnerabilities'].items():
+                        merged['vulnerabilities'].setdefault(name, []).extend(items)
+                write_json(out / 'wapiti.json', filter_wapiti(merged))
+            ok = stage('wapiti', wapiti) and ok
 
     tls = sorted({f'{split(u).hostname}:{split(u).port or 443}' for u in live if u.startswith('https://')} |
                  {hp for hp in hostports if hp.endswith(':443')})
@@ -951,6 +1082,46 @@ def self_test():
         assert {'nginx/1.25', 'Apache/2.4.62 (Unix)'} == {mask_extracted('nginx/1.25'),
                                                          mask_extracted('Apache/2.4.62 (Unix)')}
         assert all(canary.encode() not in p.read_bytes() for p in root.iterdir())
+        item = {'method': 'GET', 'path': '/api', 'parameter': 'q', 'level': 4, 'wstg': [],
+                'http_request': canary, 'curl_command': canary, 'referer': canary}
+        raw = {'classifications': {name: {'desc': name, 'sol': 'fix', 'ref': {}, 'extra': canary}
+                                   for name in ('SQL Injection', 'LDAP Injection', 'Path Traversal', 'XSS')},
+               'vulnerabilities': {
+                   'SQL Injection': [dict(item, module='sql', info='SQL Injection'),
+                                     dict(item, module='sql', parameter='xpath', info='XPath Injection via q')],
+                   'LDAP Injection': [dict(item, module='ldap', info='LDAP Injection', parameter=p)
+                                      for p in ('q', 'file', 'other', 'xpath')],
+                   'Path Traversal': [dict(item, module='file', info='Possible file disclosure', parameter=p)
+                                      for p in ('q', 'file')],
+                   'XSS': [dict(item, module='xss', info='XSS', parameter='other')],
+               }}
+        clean = sanitize_wapiti(raw, 'https://app.test')
+        assert canary not in json.dumps(clean)
+        assert all(i['heuristic'] for name in ('LDAP Injection', 'Path Traversal') for i in clean['vulnerabilities'][name])
+        findings = filter_wapiti(clean)['vulnerabilities']
+        assert [i['parameter'] for i in findings['LDAP Injection']] == ['other']
+        assert [i['parameter'] for i in findings['Path Traversal']] == ['file']
+        assert not findings['SQL Injection'][0]['heuristic'] and not findings['XPath Injection'][0]['heuristic']
+        assert findings['XPath Injection'][0]['parameter'] == 'xpath'
+        xpath_refs = clean['classifications']['XPath Injection']['ref']
+        assert next(iter(xpath_refs)).startswith('CWE-643:')
+        assert list(xpath_refs.values()) == ['https://cwe.mitre.org/data/definitions/643.html']
+        script = root / 'wapiti'
+        script.write_text(f'#!{sys.executable}\n')
+        header_file = root / 'headers.txt'
+        header_file.write_text(f'Authorization: Bearer {canary}\n')
+        argv = wapiti_argv(script, ['-u', 'https://app.test'], header_file)
+        assert canary not in ' '.join(map(str, argv)) and '-H' not in argv
+        script.write_text('#!/bin/sh\n')
+        try:
+            wapiti_argv(script, [], header_file)
+        except ToolError:
+            pass
+        else:
+            raise AssertionError('unsafe Wapiti launcher accepted')
+        assert wapiti_budget(1800) == (180, 540) and sum(wapiti_budget(301, 1)) <= 301
+        print('self-test: Wapiti sanitization, heuristic filtering, XPath, time budget and safe header argv passed',
+              flush=True)
         rules = root / 'rules'
         (rules / 'java').mkdir(parents=True)
         (rules / 'java' / 'xss.yaml').write_text("rules:\n  - metadata:\n      cwe:\n        - 'CWE-79: XSS'\n",
@@ -1060,7 +1231,7 @@ def main():
     modes.add_argument('--update', action='store_true',
                        help='refresh vulnerability databases, Nuclei templates and ZAP add-ons (network required)')
     modes.add_argument('--self-test', action='store_true',
-                       help='test secret sanitization, SAST filtering, endpoint and OpenAPI scope, the watchdog, '
+                       help='test secret sanitization, SAST and Wapiti filtering, endpoint and OpenAPI scope, the watchdog, '
                             'and stopped ZAP scans')
     parser.add_argument('--code', type=Path, help='local source directory')
     parser.add_argument('--out', type=Path, help='empty output directory (default out/<UTC timestamp>)')
@@ -1068,17 +1239,18 @@ def main():
     parser.add_argument('--target', action='append', default=[], help='URL or host in authorized scope (repeatable)')
     parser.add_argument('--scope', type=Path, help='file with one target per line (# comments allowed)')
     parser.add_argument('--auth-ref', help='written authorization reference; required for any target')
-    parser.add_argument('--active', action='store_true', help='also send attack payloads: ZAP active scan, nuclei DAST')
+    parser.add_argument('--active', action='store_true', help='also send attack payloads: ZAP active scan, nuclei DAST, Wapiti')
     parser.add_argument('--openapi', help='OpenAPI/Swagger spec (URL or file) for ZAP to import every API operation')
     parser.add_argument('--active-minutes', type=int, default=30, metavar='N',
                         help='ZAP active-scan time limit in minutes (default 30, range 5 to 1440); '
-                             'also sets the Nuclei OpenAPI timeout (minimum 60 minutes)')
+                             'also sets the Nuclei OpenAPI timeout (minimum 60 minutes) and Wapiti scan time '
+                             '(split across live targets, minimum 5 minutes per target)')
     parser.add_argument('--rate', type=int, default=50, metavar='N',
                         help='Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging '
                              'targets. Keep the default on client production systems unless the owner agrees.')
     parser.add_argument('--header', action='append', default=[],
                         help='"Name: value" (repeatable command-line argument, e.g. a bearer token); '
-                             'Katana and Nuclei read headers from a temporary file, ZAP takes only the first '
+                             'Katana, Nuclei and Wapiti read headers from a temporary file, ZAP takes only the first '
                              'via its environment, scoped to the first live target hostname')
     args = parser.parse_args(sys.argv[2:])
     if args.check or args.update or args.self_test:

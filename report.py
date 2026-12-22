@@ -4,7 +4,7 @@
     .venv/bin/python report.py <out_dir>
     .venv/bin/python report.py --selftest
 
-อ่านไฟล์ที่มีอยู่ใน out_dir ได้แก่ trivy.json, grype.json, nuclei.jsonl, zap.json, gitleaks.json,
+อ่านไฟล์ที่มีอยู่ใน out_dir ได้แก่ trivy.json, grype.json, nuclei.jsonl, zap.json, wapiti.json, gitleaks.json,
 trufflehog.jsonl, testssl.json, nmap.xml, semgrep.json และ meta.json (targets, code_path, started, finished, versions)
 โดย semgrep.json อาจเป็นผลจาก opengrep หรือ Semgrep CE
 """
@@ -182,6 +182,23 @@ def load_zap(F, path, root):
             z['zap_conf'] = max(z.get('zap_conf', 0), int(a.get('confidence') or 0))
 
 
+def load_wapiti(F, path, root):
+    data = json.load(open(path))
+    for name, items in data['vulnerabilities'].items():
+        classification = data['classifications'][name]
+        refs = classification.get('ref') or {}
+        cwe = set(re.findall(r'CWE-\d+', ' '.join(refs)))
+        for i in items:
+            url, heuristic = i['url'], bool(i.get('heuristic'))
+            hp = hostport(url)
+            level = min(int(i['level']), 2) if heuristic else int(i['level'])
+            F.add(('Web', hp, 'wapiti', name, heuristic), 'wapiti', category='Web', asset=hp,
+                  title=f'Possible {name} (unconfirmed)' if heuristic else name,
+                  severity=SEV[4 - level], description=classification.get('desc'), fix=classification.get('sol'),
+                  refs=list(refs.values()), cwe=cwe, locs={url}, heuristic=heuristic,
+                  evidence=f"{i['method']} {url} param={i['parameter']} {i['info']}")
+
+
 def add_secret(F, tool, f, line, rule, verified):
     s = F.add(('Secret', f, line), tool, category='Secret', title=f'พบ secret ในไฟล์: {rule}', severity='Medium',
               asset=f'{f}:{line}', evidence=f'{tool}: {rule} (ค่า secret ถูกปิดบังในรายงาน)', cwe={'CWE-798'},
@@ -260,8 +277,9 @@ def load_nmap(F, path, root):
 
 
 LOADERS = [('trivy.json', load_trivy), ('grype.json', load_grype), ('nuclei.jsonl', load_nuclei),
-           ('zap.json', load_zap), ('gitleaks.json', load_gitleaks), ('trufflehog.jsonl', load_trufflehog),
-           ('testssl.json', load_testssl), ('nmap.xml', load_nmap), ('semgrep.json', load_semgrep)]
+           ('zap.json', load_zap), ('wapiti.json', load_wapiti), ('gitleaks.json', load_gitleaks),
+           ('trufflehog.jsonl', load_trufflehog), ('testssl.json', load_testssl), ('nmap.xml', load_nmap),
+           ('semgrep.json', load_semgrep)]
 
 
 # ---------- EPSS + CISA KEV: whole feeds, cached a day, so client CVE lists never leave this machine ----------
@@ -299,14 +317,14 @@ def load_feeds(cves):
 def finalize(F, epss, kev):
     web = {}
     for f in F.values():
-        if f['category'] == 'Web':
+        if f['category'] == 'Web' and not f.get('heuristic'):
             for c in f['cwe']:
                 web.setdefault((f['asset'], c), set()).update(f['tools'])
     for f in F.values():
         if f['category'] == 'Secret':
             f['severity'] = 'Critical' if f.get('verified') else 'High' if len(f['tools']) > 1 else 'Medium'
         f['seen'] = set(f['tools'])
-        if f['category'] == 'Web':
+        if f['category'] == 'Web' and not f.get('heuristic'):
             # limit: same host + same CWE counts as corroboration; loose for broad CWEs, use a rule map if it misleads
             for c in f['cwe']:
                 f['seen'] |= web[(f['asset'], c)]
@@ -336,7 +354,9 @@ LEGEND = [
     ('Secret', 'Critical = ทดสอบแล้วว่ายังใช้งานได้ / High = พบโดย 2 เครื่องมือ / Medium = พบโดยเครื่องมือเดียว'),
     ('ความน่าเชื่อถือ', 'สูง = พบโดยเครื่องมือ 2 ตัวขึ้นไป หรือ ZAP มั่นใจระดับ Medium ขึ้นไป '
                       '(ผล ZAP ที่มีความรุนแรงระดับ High และความมั่นใจตั้งแต่ Medium ขึ้นไปถูกต้อง 98.5% '
-                      'ในการทดสอบ OWASP Benchmark ด้วยชุด rule มาตรฐานของ ZAP) / ต้องตรวจสอบ = กรณีอื่น ต้องให้คนยืนยันก่อนใส่รายงาน'),
+                      'ในการทดสอบ OWASP Benchmark ด้วยชุด rule มาตรฐานของ ZAP) / '
+                      'ต่ำ = Wapiti อนุมานจากการตอบสนองที่เปลี่ยนไป อาจเป็นช่องโหว่ชนิดอื่น / '
+                      'ต้องตรวจสอบ = กรณีอื่น ต้องให้คนยืนยันก่อนใส่รายงาน'),
     ('EPSS', 'โอกาสที่ช่องโหว่จะถูกนำไปโจมตีจริงใน 30 วันข้างหน้า (FIRST.org)'),
     ('CISA KEV', 'ช่องโหว่ที่มีหลักฐานว่ากำลังถูกโจมตีจริง ควรแก้ก่อนข้ออื่น'),
     ('ลำดับ', 'เรียงตาม CISA KEV, ระดับ, EPSS, จำนวนเครื่องมือที่พบ แล้วจึง CVSS'),
@@ -384,7 +404,9 @@ def write_xlsx(path, rows, meta, info, tools):
             ev += f"\nพบที่: {', '.join(locs[:3])}" + (f' (+{len(locs) - 3})' if len(locs) > 3 else '')
         seen = len(f['seen'])
         zap_conf = f.get('zap_conf', 0)
-        if seen > 1:
+        if f.get('heuristic'):
+            confidence = 'ต่ำ: Wapiti อนุมานจากการตอบสนองที่เปลี่ยนไป อาจเป็นช่องโหว่ชนิดอื่น'
+        elif seen > 1:
             confidence = f'สูง: พบโดย {seen} เครื่องมือ'
         elif zap_conf >= 2:
             level = {2: 'Medium', 3: 'High', 4: 'Confirmed'}[zap_conf]
@@ -453,7 +475,8 @@ def write_xlsx(path, rows, meta, info, tools):
 
     r += 2
     line(r, 'ต้องให้คนตรวจสอบ (ไม่นับ Info)',
-         f'=COUNTIFS({rng("O")},"ต้องตรวจสอบ*",{rng("B")},"<>Info")', bold=True)
+         f'=COUNTIFS({rng("O")},"ต้องตรวจสอบ*",{rng("B")},"<>Info")'
+         f'+COUNTIFS({rng("O")},"ต่ำ:*",{rng("B")},"<>Info")', bold=True)
     line(r + 1, 'อยู่ใน CISA KEV (กำลังถูกโจมตีจริง)', f'=COUNTIF({rng("M")},"ใช่")', bold=True)
 
     r += 3
@@ -530,14 +553,26 @@ def selftest():
       json.dumps({'template-id': 'sqli-error-based', 'type': 'http', 'matched-at': "https://x.test/s?q=1'",
                   'info': {'name': 'SQLi', 'severity': 'critical', 'tags': ['sqli', 'dast']}}) + '\n')
     zap = json.load(open(os.path.join(d, 'zap.json')))
-    zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'SQL Injection', 'riskcode': '3', 'confidence': '2',
+    zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'ZAP SQLi', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
     zap['site'][0]['alerts'].extend([
         {'pluginid': '90001', 'name': 'ZAP-only XSS', 'riskcode': '3', 'confidence': confidence, 'cweid': '79'}
         for confidence in ('1', '2', '1')])
     zap['site'][0]['alerts'].append({'pluginid': '90002', 'name': 'ZAP-only SSRF', 'riskcode': '3', 'confidence': '1',
                                      'cweid': '918'})
+    zap['site'][0]['alerts'].append({'pluginid': '90003', 'name': 'ZAP Path Traversal', 'riskcode': '2', 'confidence': '1',
+                                     'cweid': '22'})
+    zap['site'].append({'@host': 'y.test', '@port': '443', 'alerts': [
+        {'pluginid': '40018', 'name': 'ZAP SQL Injection', 'riskcode': '3', 'confidence': '1', 'cweid': '89'}]})
     w('zap.json', zap)
+    w('wapiti.json', {'classifications': {
+        'Path Traversal': {'desc': 'Traversal', 'sol': 'Validate paths', 'ref': {'CWE-22: Path Traversal': 'https://cwe.test/22'}},
+        'SQL Injection': {'desc': 'SQLi', 'sol': 'Bind parameters', 'ref': {'CWE-89: SQL Injection': 'https://cwe.test/89'}}},
+        'vulnerabilities': {
+            'Path Traversal': [{'method': 'GET', 'url': 'https://x.test/file', 'parameter': 'file',
+                                'info': 'Possible file disclosure', 'level': 4, 'heuristic': True}],
+            'SQL Injection': [{'method': 'GET', 'url': 'https://y.test/s', 'parameter': 'q',
+                               'info': 'SQL Injection', 'level': 4, 'heuristic': False}]}})
     w('semgrep.json', {'engine': 'opengrep', 'results': [
         {'check_id': 'java.lang.tainted-sql-string', 'path': '/src/A.java', 'line': 7, 'severity': 'ERROR',
          'cwe': ['CWE-89: SQL Injection'], 'references': []}]})
@@ -551,10 +586,16 @@ def selftest():
     assert len([r for r in rows if r['category'] == 'Dependency']) == 2
     sec = [r for r in rows if r['category'] == 'Secret']
     assert len(sec) == 1 and sec[0]['severity'] == 'High' and sec[0]['asset'] == 'app.js:3', sec
-    csp = [r for r in rows if r['category'] == 'Web' and 'zap' in r['tools']]
+    csp = [r for r in rows if r['category'] == 'Web' and 'CWE-693' in r['cwe'] and 'zap' in r['tools']]
     assert csp[0]['asset'] == 'x.test:443' and csp[0]['seen'] == {'zap', 'nuclei'}, csp
-    assert all(r['seen'] == {'zap', 'nuclei'} for r in rows if 'CWE-89' in r['cwe'] and r['category'] == 'Web'), \
+    assert all(r['seen'] == {'zap', 'nuclei'} for r in rows if 'CWE-89' in r['cwe'] and r['asset'] == 'x.test:443'), \
         'SQLi tag did not corroborate'
+    traversal = [r for r in rows if 'CWE-22' in r['cwe'] and r['category'] == 'Web']
+    assert len(traversal) == 2 and all(r['seen'] == r['tools'] for r in traversal), traversal
+    heuristic = next(r for r in traversal if r.get('heuristic'))
+    assert heuristic['severity'] == 'Medium' and heuristic['seen'] == {'wapiti'}
+    sql = [r for r in rows if r['asset'] == 'y.test:443']
+    assert len(sql) == 2 and all(r['seen'] == {'zap', 'wapiti'} for r in sql), sql
     code = [r for r in rows if r['category'] == 'Code']
     assert len(code) == 1 and code[0]['asset'] == 'A.java:7' and code[0]['severity'] == 'High', code
     assert code[0]['title'] == 'tainted sql string (SQL Injection)', code[0]['title']
@@ -565,9 +606,16 @@ def selftest():
     confidence = {row[3].value: row[14].value for row in ws.iter_rows(min_row=2)}
     assert confidence['ZAP-only XSS'] == 'สูง: ZAP มั่นใจระดับ Medium'
     assert confidence['ZAP-only SSRF'] == 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
+    assert confidence['Possible Path Traversal (unconfirmed)'].startswith('ต่ำ:')
+    assert confidence['ZAP Path Traversal'] == 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
+    assert confidence['ZAP SQL Injection'] == 'สูง: พบโดย 2 เครื่องมือ'
+    assert confidence['SQL Injection'] == 'สูง: พบโดย 2 เครื่องมือ'
     assert all(confidence[r['title']] == 'สูง: พบโดย 2 เครื่องมือ' for r in rows if len(r['seen']) == 2)
     summary = {row[0].value: row[-1].value for row in load_workbook(path)['สรุป'].iter_rows() if row[0].value}
     assert summary.get('opengrep', '').endswith('"*opengrep*")') and 'semgrep' not in summary, 'SAST engine row'
+    formula = next(row[1].value for row in load_workbook(path)['สรุป'].iter_rows()
+                   if row[0].value == 'ต้องให้คนตรวจสอบ (ไม่นับ Info)')
+    assert f"+COUNTIFS('{FS}'!$O:$O,\"ต่ำ:*\",'{FS}'!$B:$B,\"<>Info\")" in formula
     zf = zipfile.ZipFile(path)
     assert b'SUPERSECRET' not in b''.join(zf.read(n) for n in zf.namelist()), 'raw secret leaked into report'
     print('selftest ok')

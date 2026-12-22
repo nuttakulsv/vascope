@@ -10,10 +10,10 @@ the cited sources.
 - **Source code (SAST):** on the OWASP Benchmark, VAScope's SAST stage scores **75**: 77 on the half of the
   tests its rules were never tuned on. Every commercial SAST tool in OWASP's published scorecards scores
   between 17 and 33. In a vendor-run test (not checked by us), Snyk Code scored 72 and CodeQL 62.
-- **Running web app (DAST):** ZAP and Nuclei together score 30.4 (pooled informedness over all 2,740 tests).
-  A 2024 study on the same measure gave Burp Suite Pro 35.1, ZAP 27.1 and Acunetix 20.3. VAScope finds
-  more of the SQL injection tests than Burp did (88% against 69%), at the cost of false positives, and
-  finds no LDAP or XPath injection.
+- **Running web app (DAST):** ZAP + Nuclei score **34.2** with default scan budgets. Adding a separately
+  measured Wapiti run gives 34.7 with its default budget and **39.3** with a full pass. Burp Suite Pro
+  scored 35.1 in a 2024 study. ZAP + Nuclei found 90% of real SQL injection tests against Burp's 69%,
+  and flagged 16% of safe SQL tests.
 - **Juice Shop, all stages together:** 10 of the 16 vulnerabilities a scanner should find (62%). No
   single tool finds more than 4 of them.
 - **Combining tools works only where the tools see different things.** Trivy and Grype agree on 95% of
@@ -121,55 +121,144 @@ What the numbers say:
 
 ## Running web app: OWASP Benchmark (DAST)
 
-The Benchmark app ran on Tomcat at `https://localhost:8443/benchmark/`. VAScope ran with `--active`
-enabled and the default ZAP active-scan duration of 30 minutes. It also got the Benchmark's own OpenAPI
-spec, cut down to the 7 categories visible over HTTP and converted to JSON so Nuclei could read it.
-The run took 88 minutes.
+The OWASP Benchmark v1.2 app ran on Tomcat at `https://localhost:8443/benchmark/`. Pooled informedness
+covers all 2,740 tests (1,415 real, 1,325 safe), as in Thota & Vemula. The 11-category average uses
+OWASP's scorecard measure.
 
-Scored using pooled informedness over all 2,740 tests (1,415 real, 1,325 safe), the measure used by Thota & Vemula:
+### ZAP + Nuclei baseline
 
-| Tool | True-positive rate | False-positive rate | Informedness |
-|---|---|---|---|
-| **VAScope DAST (ZAP + Nuclei)** | 33.0 | 2.6 | **30.4** |
-| Burp Suite Pro (Thota & Vemula 2024) | 35.1 | 0 | 35.1 |
-| ZAP (same study) | 31 | 4 | 27.1 |
-| Acunetix (same study) | 21.6 | 1.3 | 20.3 |
-| ZAP, OWASP published scorecard (2016) | 17.3 | 0.1 | 17.2 |
+The measured run used `--active --rate 300`, the default 30-minute ZAP active scan and the 7-category
+OpenAPI subset converted to JSON. ZAP scanned headers and cookies, as VAScope does by default. Beta
+rules were still installed for this run and raised no alerts.
 
-Per category (true-positive rate / false-positive rate → score), next to published numbers:
+The run took 2,612 s (44 min). Katana took 120 s, Nuclei 597 s (main 150 s, paths 6.4 s, DAST 9.2 s,
+OpenAPI 432 s) and ZAP 1,886 s.
+
+| Tool | True-positive rate (%) | False-positive rate (%) | Informedness | 11-category average |
+|---|---|---|---|---|
+| ZAP + Nuclei | 37.0 | 2.7 | **34.2** | 25 |
+| ZAP part | 33.9 | 0.8 | 33.1 | 25 |
+| Nuclei part | 26.5 | 2.0 | 24.5 | 12 |
+
+Per category, rates are percentages in the form true-positive rate / false-positive rate → score.
 
 | Category | VAScope (ZAP + Nuclei) | ZAP part | Nuclei part | ZAP daily run (zaproxy.org) | Burp Suite Pro, found (Dibbets 2024) |
 |---|---|---|---|---|---|
-| SQL injection | 88 / 15 → **73** | 59 / 4 → 55 | 88 / 11 → 76 | 63 / 1 → 62 | 69% |
-| Cross-site scripting | 56 / 0 → 56 | 56 / 0 → 56 | 56 / 0 → 56 | 76 / 0 → 76 | 76% |
-| Command injection | 37 / 0 → 37 | 37 / 0 → 37 | – | 54 / 0 → 54 | 52% |
-| Insecure cookie | 81 / 0 → 81 | 81 / 0 → 81 | – | – | 61% |
-| Path traversal | 11 / 0 → 11 | 11 / 0 → 11 | – | 1 / 0 → 1 | 38% |
-| LDAP injection | 0 | 0 | – | – | 70% |
-| XPath injection | 0 | 0 | – | – | 53% |
+| SQL injection | 90 / 16 → 74 | 74 / 4 → 69 | 88 / 11 → 76 | 63 / 1 → 62 | 69% |
+| Cross-site scripting | 76 / 0 → 76 | 76 / 0 → 76 | 56 / 0 → 56 | 76 / 0 → 76 | 76% |
+| Command injection | 37 / 0 → 37 | 37 / 0 → 37 | 0 | 54 / 0 → 54 | 52% |
+| Insecure cookie | 81 / 0 → 81 | 81 / 0 → 81 | 0 | – | 61% |
+| Path traversal | 14 / 0 → 14 | 14 / 0 → 14 | 0 | 1 / 0 → 1 | 38% |
+| LDAP injection | 0 | 0 | 0 | – | 70% |
+| XPath injection | 0 | 0 | 0 | – | 53% |
 
-Averaged over all 11 categories (OWASP's scorecard measure), VAScope scores 23; ZAP's 2016 scorecard
-scores 18. Weak crypto, weak hash, weak random and trust boundary score 0 for every DAST tool, because
-nothing about them shows over HTTP.
+The Burp column gives the share of real vulnerabilities Dibbets found, without a false-positive rate.
 
-What the numbers say:
+### Adding Wapiti
 
-- **Combining helped where the tools differ.** Nuclei DAST on every OpenAPI operation raised SQL injection
-  from 55 to 73. The price is false positives: Nuclei's error-based SQL injection template flagged 11% of
-  the safe SQL tests. In the report, confidence is *high* when two or more tools agree or ZAP's confidence
-  is Medium or higher. Other findings are marked *needs review*. The reviewer sets the separate confirmation status.
-- **ZAP lists a site-wide problem on 5 URLs by default.** VAScope raises that limit to collect more instances.
-  The Excel report groups alerts by issue and displays evidence from up to three instances. That higher
-  limit alone took insecure-cookie detection from 14 to 81.
-- **30 minutes is not enough for 1,600 endpoints.** The more there is to scan, the less time each rule
-  gets. An earlier run with fewer imported operations scored 53 on command injection, against 37 here.
-  ZAP's own daily run, with longer limits, does better on XSS and command injection. Use
-  `--active-minutes` for large applications.
-- **The gaps against Burp Suite Pro** are LDAP and XPath injection (nothing found) and path traversal
-  (11 against 38).
-- **The conditions are not identical.** The 2024 study does not give tool versions or settings, and the
-  Burp numbers from Dibbets are counts of detected real vulnerabilities, without a false-positive rate.
-  Treat the comparison as indicative, not a ranking.
+Wapiti 3.3.8 runs after ZAP with `--active`. It uses `sql` for error-based SQL and XPath injection,
+`file` for path traversal and `ldap` for LDAP injection. On the Benchmark, `exec` and `xss` found
+nothing beyond ZAP + Nuclei. The blind payloads in `exec` took the most time.
+
+Each live target gets a share of `--active-minutes`. A tenth goes to the crawl and the rest is split
+evenly across the three modules. Wapiti's `--max-scan-time` limits only the crawl. Each module gets
+its own `--max-attack-time`. Wapiti crawls links and forms itself and is seeded only with routes from
+JavaScript bundles. Seeding katana's URLs doubled the work on the Benchmark without finding more.
+VAScope builds the scoped OpenAPI spec once so Nuclei and Wapiti can each use it even if the other is
+missing. Wapiti's payload callback endpoint is `http://vascope.invalid/`.
+
+The Wapiti passes ran separately from ZAP + Nuclei on the same lab app. Their findings were scored
+together with the baseline above. On the 8 GB test machine, ZAP and the lab app did not fit in memory
+alongside other applications for a single combined run.
+
+| Configuration | True-positive rate (%) | False-positive rate (%) | Informedness | 11-category average | LDAP | Path traversal | XPath |
+|---|---|---|---|---|---|---|---|
+| ZAP + Nuclei | 37.0 | 2.7 | 34.2 | 25 | 0 | 14 | 0 |
+| + Wapiti, default 30-minute budget | 37.4 | 2.7 | 34.7 | 28 | 22 | 14 | 0 |
+| + Wapiti, full pass | 42.0 | 2.8 | **39.3** | 35 | 26 | 58 | 40 |
+
+Held-out halves, scored by pooled informedness.
+
+| Configuration | Odd tests | Even tests |
+|---|---|---|
+| ZAP + Nuclei | 35.1 | 33.4 |
+| ZAP + Nuclei + full Wapiti | 40.6 (11-category average 36) | 37.9 (11-category average 35) |
+
+**Time.** The Wapiti stage took 1,675 s with the default budget. A full pass covers about 12,000 URLs
+and forms. On a machine swapping under memory pressure, the crawl took 47 s, LDAP 1,005 s, file
+2,114 s and SQL over 20 minutes. The LDAP module runs serially. An earlier run with all five modules
+on a less loaded machine finished in 36 minutes. The default budget covers a fraction of an app this
+size. Use `--active-minutes` for large apps, for example `--active-minutes 90`.
+
+### Published comparison
+
+| Tool | Pooled informedness |
+|---|---|
+| Burp Suite Pro (Thota & Vemula 2024) | 35.1 |
+| ZAP (same study) | 27.1 |
+| Acunetix (same study) | 20.3 |
+| ZAP, OWASP published scorecard (2016) | 17.2 |
+
+With a full Wapiti pass, VAScope scores 39.3, above Burp's 35.1. With the default budgets for all
+three tools, VAScope scores 34.7, just below Burp. Thota & Vemula do not give tool versions or settings.
+
+### Precision
+
+Test-level agreement in the ZAP + Nuclei baseline.
+
+| Group | Precision | Tests |
+|---|---|---|
+| Both tools | 100% | 331 |
+| ZAP only | 93.7% | 158 |
+| Nuclei only | 62.9% | 70 |
+| Any | 93.6% | 559 |
+
+High-severity alerts in the baseline.
+
+| Alerts | Precision | Count |
+|---|---|---|
+| ZAP confidence Low | 65.3% | 363 |
+| ZAP confidence Medium | 98.5% | 339 |
+| Nuclei sqli-error-based | 90.2% | 264 |
+
+The Nuclei template's false positives matched HSQLDB error text on safe tests.
+
+Wapiti alerts from a full pass.
+
+| Alerts | Precision | Count |
+|---|---|---|
+| SQL injection, confirmed | 99.3% | 283 |
+| XPath, confirmed | 100% | 12 |
+| Path traversal, confirmed | 100% | 27 |
+| Command execution | 100% | 57 |
+| Reflected XSS | 100% | 258 |
+| LDAP, heuristic | 11.4% | 105 |
+| Path traversal, heuristic | 27.9% | 387 |
+
+Command execution and reflected XSS came from modules now excluded from the default scan. VAScope
+marks Wapiti's heuristic alerts *low* (`ต่ำ`) and excludes them from corroboration. These are LDAP
+findings based on page-hash comparison and “Possible …” file errors. VAScope drops them when Wapiti
+confirms another injection on the same URL and parameter. Other findings get *high* confidence when
+two tools agree or ZAP confidence is Medium or higher, and *needs review* otherwise.
+
+### Experiments
+
+- **Headers and cookies.** Enabling these input vectors took ZAP from 27.3 to 32.9 pooled and ZAP + Nuclei
+  from 30.7 to 34.4 in 30-minute runs. ZAP leaves them off by default. VAScope turns them on.
+- **Longer scan.** A 67-minute ZAP active scan gave ZAP 34.1 and ZAP + Nuclei 34.8. Only SQL injection
+  improved, from 71% to 82% found, with false positives rising from 2% to 8%. The default stays 30 minutes.
+- **HIGH attack strength.** ZAP fell from 33.1 to 27.7 pooled and SQL injection from 69 to 41. More payloads
+  per parameter used up the 30 minutes before ZAP could cover everything. VAScope leaves HIGH off.
+- **Beta and alpha rules.** In a long run, NoSQL injection was 18.5% precise. Source Code Disclosure File
+  Inclusion raised 968 alerts at 0% precision. VAScope does not install them, and `--update` refreshes
+  only add-ons already installed.
+- **Heap.** With a 1.5 GB heap, ZAP reached 97% heap on about 10,000 endpoints, stopped and wrote a report
+  with 0 alerts. VAScope now sets the heap to a quarter of RAM (1.5–4 GB) and fails the stage when the
+  report contains `stoppingInsight`.
+- **LDAP and XPath rules.** ZAP ran both rules to completion at about 85,000 requests each and raised no
+  alerts. The gap is in the rules. Wapiti covers part of it.
+- **Mac sleep.** ZAP's timers use wall time, so sleep cut a scan short. `scan.sh` uses `caffeinate` to
+  keep the Mac awake during a scan.
 
 ## All stages: OWASP Juice Shop 20.5.0
 
@@ -199,7 +288,7 @@ Missed, and what would close the gap:
 
 | Vulnerability | Why it was missed |
 |---|---|
-| DOM XSS in the search box | needs a browser-driven crawl; VAScope does not run ZAP's AJAX spider yet (it needs a current Chrome) |
+| DOM XSS in the search box | needs ZAP's AJAX spider with a Chrome version that matches its ChromeDriver |
 | Null-byte bypass on `/ftp` | needs a hand-crafted request |
 | Directory listings on `/support/logs` and `/infrastructure` | nothing links to them, and common wordlists do not contain these paths |
 | XXE through file upload | scanners do not upload files |
@@ -296,6 +385,10 @@ itself never sends a client's dependency list or code anywhere.
 ## Rebuild the numbers
 
 Use the scanner outputs from the run you want to score and empty output directories for new scans.
+For the DAST baseline, pass only `zap.json` and `nuclei.jsonl` to the results and precision scripts.
+Both scripts also read `wapiti.json`. The precision script takes it as an optional fourth argument
+and reports Wapiti alert precision by class and confidence.
+
 For Juice Shop, place version 20.5.0 in `bench/juice-shop_20.5.0`, start the application locally on port
 3000 and install the JavaScript and TypeScript rules from the opengrep-rules pack used for the measurement
 (see "SAST rules" in [README.md](README.md)).
@@ -313,13 +406,18 @@ python3 benchmark/owasp_score.py --split odd "VAScope SAST=sast.csv"   # the hal
 python3 benchmark/owasp_subset.py bench/BenchmarkJava/data/openapi.yaml \
   bench/BenchmarkJava/expectedresults-1.2.csv > subset.yaml
 ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(ARGF.read))' subset.yaml > subset.json  # Nuclei needs JSON
-./scan.sh --target https://localhost:8443/benchmark/ --auth-ref "local lab" --only web --active \
+./scan.sh --target https://localhost:8443/benchmark/ --auth-ref "local lab" --only web --active --rate 300 \
   --openapi subset.json --out out/owasp-dast
 python3 benchmark/owasp_results.py bench/BenchmarkJava/expectedresults-1.2.csv \
-  out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl > dast.csv
+  out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl out/owasp-dast/wapiti.json > dast.csv
 python3 benchmark/owasp_score.py "VAScope DAST=dast.csv"                  # headline score in the pooled column
 python3 benchmark/owasp_precision.py bench/BenchmarkJava/expectedresults-1.2.csv \
-  out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl
+  out/owasp-dast/zap.json out/owasp-dast/nuclei.jsonl out/owasp-dast/wapiti.json
+
+# For a full Wapiti pass, start with a longer budget and raise it if needed.
+# Use out/owasp-dast-full/wapiti.json with the original ZAP and Nuclei files above.
+./scan.sh --target https://localhost:8443/benchmark/ --auth-ref "local lab" --only web --active --rate 300 \
+  --active-minutes 90 --openapi subset.json --out out/owasp-dast-full
 
 # Juice Shop: every stage, then score against the challenge list
 ./scan.sh --code bench/juice-shop_20.5.0 --target http://127.0.0.1:3000 --auth-ref "local lab" --active --out out/js

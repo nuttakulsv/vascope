@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure test-level agreement and high-severity alert precision on OWASP Benchmark.
 
-    python3 owasp_precision.py expectedresults-1.2.csv zap.json nuclei.jsonl
+    python3 owasp_precision.py expectedresults-1.2.csv zap.json nuclei.jsonl [wapiti.json]
     python3 owasp_precision.py --selftest
 """
 import csv
@@ -10,7 +10,7 @@ import sys
 from collections import defaultdict
 
 from formats import decode_export
-from owasp_results import EQUIV, TEST, cwes, nuclei, zap
+from owasp_results import EQUIV, TEST, cwes, nuclei, wapiti, zap
 from owasp_subset import DAST
 
 
@@ -43,7 +43,7 @@ def row(label, verdicts, out):
     print(f'{label}\t{total}\t{true}\t{precision}', file=out)
 
 
-def main(expected, zap_path, nuclei_path, out=sys.stdout):
+def main(expected, zap_path, nuclei_path, wapiti_path=None, out=sys.stdout):
     with open(expected) as f:
         tests = {}
         for r in csv.reader(f):
@@ -80,6 +80,17 @@ def main(expected, zap_path, nuclei_path, out=sys.stdout):
     row('ZAP Medium or higher', zap_groups['2'] + zap_groups['3'] + zap_groups['4'], out)
     for template, verdicts in sorted(nuclei_groups.items()):
         row('Nuclei ' + template, verdicts, out)
+    if wapiti_path:  # every Wapiti alert, by class; heuristic ones are what the report marks low confidence
+        with open(wapiti_path, 'rb') as f:
+            w = json.loads(decode_export(f.read()))
+        wapiti_groups = defaultdict(list)
+        for name, items in w['vulnerabilities'].items():
+            for item, (where, found) in zip(items, wapiti({'classifications': w['classifications'],
+                                                            'vulnerabilities': {name: items}})):
+                kind = 'heuristic' if item.get('heuristic') else 'confirmed'
+                add_alert(wapiti_groups, f'Wapiti {name} ({kind})', where, found, tests)
+        for group, verdicts in sorted(wapiti_groups.items()):
+            row(group, verdicts, out)
 
 
 def selftest():
@@ -106,8 +117,14 @@ def selftest():
         n.write_text('\n\n'.join(json.dumps({'template-id': template, 'matched-at': url(i), 'info': info})
                                  for template, i, info in entries))
         buf = io.StringIO()
-        main(exp, z, n, buf)
+        w = Path(d) / 'w.json'
+        w.write_text(json.dumps({'classifications': {'LDAP Injection': {'ref': {'CWE-90: LDAP': ''}}},
+                                 'vulnerabilities': {'LDAP Injection': [
+                                     {'url': url(1), 'heuristic': True}, {'url': url(3), 'heuristic': True}]}}))
+        main(exp, z, n, w, buf)
         rows = [line.split('\t') for line in buf.getvalue().splitlines()]
+        assert rows[-1] == ['Wapiti LDAP Injection (heuristic)', '2', '0', '0.0%'], rows[-1]
+        rows = rows[:-1]
         assert rows[2:6] == [['both', '1', '1', '100.0%'], ['ZAP only', '1', '0', '0.0%'],
                              ['Nuclei only', '1', '1', '100.0%'], ['any', '3', '2', '66.7%']], rows
         assert rows[9:] == [['ZAP False positive', '1', '1', '100.0%'], ['ZAP Low', '3', '2', '66.7%'],

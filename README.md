@@ -15,7 +15,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 
 ## Highlights
 
-- **Cross-checked findings.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP ⇄ Nuclei for web and APIs. Confidence is *high* when two or more tools agree or ZAP's confidence is Medium or higher. Other findings are marked *needs review*. Review status starts as unconfirmed and is set by the reviewer.
+- **Cross-checked findings.** Trivy ⇄ Grype for dependencies, Gitleaks ⇄ TruffleHog for secrets, ZAP, Nuclei and Wapiti for web and APIs. Wapiti's heuristic findings have *low* confidence (`ต่ำ`) and are excluded from corroboration. Confidence is *high* when two or more tools agree or ZAP's confidence is Medium or higher. Other findings are marked *needs review*. Review status starts as unconfirmed and is set by the reviewer.
 - **Measured, not claimed.** Detection rates on OWASP Benchmark and OWASP Juice Shop are published with the scripts that produce them, next to the published numbers for commercial tools: see [BENCHMARK.md](BENCHMARK.md). Tools that did not improve the measured result were left out.
 - **Ranked by what attackers actually use.** VAScope includes CVSS and [EPSS](https://www.first.org/epss/) scores when available and flags CVEs in the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog. Missing scores stay blank. CISA KEV entries sort to the top, followed by severity, then EPSS.
 - **Single-page apps and APIs are covered too.** Routes are pulled out of JavaScript bundles, including template literals, and fed to ZAP. An OpenAPI or Swagger spec (`--openapi`) gives ZAP every documented operation, and `--header` scans behind a login.
@@ -23,7 +23,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
   - No attack payloads unless you pass `--active`.
   - Remote scans refuse to start without an authorization reference, and that reference is printed in the report.
   - Crawled and JS-extracted URLs are cut down to the authorized origins before anything active or authenticated touches them.
-  - Nuclei runs without out-of-band callbacks to third-party servers.
+  - Nuclei disables out-of-band callbacks, and Wapiti's payload callback endpoint is set to `http://vascope.invalid/`, so neither sends callbacks to third-party servers.
 - **Secret filtering.** VAScope removes raw secret values from Gitleaks and TruffleHog findings, drops matched SAST source text and masks selected Nuclei evidence. A canary self-test checks these filters. Treat scan artifacts as sensitive.
 - **Client data stays local.** The EPSS and KEV feeds are downloaded whole and cached, so your client's CVE list is never sent to anyone.
 - **Reproducible.** The report records every tool's version, its vulnerability database date, a staleness warning, the run status of each stage and the scan window.
@@ -41,7 +41,7 @@ Commercial VA suites are expensive, and a single scanner, however good, misses t
 | Leaked secrets | Gitleaks | TruffleHog | rule, file and line, never the secret itself |
 | Infrastructure as code (Dockerfile, Kubernetes, Terraform) | Trivy | – | misconfiguration ID, file, fix |
 | Your own source code (SAST) | opengrep with intra-file taint analysis and VAScope's own Java rules; Semgrep CE as fallback (see [SAST rules](#sast-rules)) | – | rule, CWE, file and line, never the code itself |
-| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; with `--active`, DAST on discovered URLs with query strings and eligible OpenAPI specs) | CWE, URL, parameter, evidence |
+| Web and API | ZAP (spider, JS routes, OpenAPI, passive scan; active scan with `--active`) | Nuclei (CVE, exposure, directory-listing and misconfiguration templates; with `--active`, DAST on discovered URLs with query strings and eligible OpenAPI specs); Wapiti (SQL/XPath, path traversal and LDAP injection tests with `--active`) | CWE, URL, parameter, evidence |
 | Network | naabu + Nmap (service versions) | Nuclei network templates | open ports and services, exposed products |
 | TLS | testssl.sh | – | protocol, cipher and certificate issues |
 
@@ -55,6 +55,7 @@ macOS with [Homebrew](https://brew.sh):
 git clone https://github.com/nuttakulsv/vascope.git && cd vascope
 brew bundle                                    # scanners, from the Brewfile
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8   # active web scans only
 ./scan.sh --update                             # vulnerability databases, templates, ZAP add-ons
 ./scan.sh --check                              # every tool, its version and database date
 ./scan.sh --code ~/src/my-app                  # first scan: dependencies, config, secrets
@@ -66,6 +67,11 @@ open out/*/report.xlsx
 - Point `ZAP_BIN` at your `zap.sh`.
 - The pipeline itself needs only Bash, Python 3.9+ and `openpyxl`.
 
+Wapiti needs Python 3.12 or newer. Use the venv setup above on macOS or Linux. Wapiti runs after ZAP
+when you pass `--active`.
+VAScope looks for Wapiti on `PATH`, then in `cache/wapiti/bin/wapiti`. Set `VASCOPE_WAPITI` to select a
+different executable; an invalid override stops the run with an error.
+
 ## Usage
 
 ```bash
@@ -75,7 +81,7 @@ open out/*/report.xlsx
 # A running site: discovery, ports and services, crawl, Nuclei, ZAP passive scan, TLS
 ./scan.sh --target https://staging.example.com --auth-ref "PO-2026-001"
 
-# Add active testing: ZAP active scan and Nuclei DAST (sends attack payloads)
+# Add active testing: ZAP active scan, Nuclei DAST and Wapiti (sends attack payloads)
 ./scan.sh --scope scope.txt --auth-ref "PO-2026-001" --active
 
 # An API behind a login (NestJS @nestjs/swagger, Spring springdoc, …)
@@ -95,11 +101,11 @@ open out/*/report.xlsx
 | `--code DIR` | local source tree, release or build output |
 | `--target URL` / `--scope FILE` | hosts or URLs in scope (repeatable / one per line) |
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
-| `--active` | also send attack payloads (ZAP active scan, Nuclei DAST) |
-| `--active-minutes N` | ZAP active-scan time limit in minutes (default 30, range 5 to 1,440); also sets the Nuclei OpenAPI timeout, with a minimum of 60 minutes |
+| `--active` | also send attack payloads (ZAP active scan, Nuclei DAST, Wapiti) |
+| `--active-minutes N` | ZAP active-scan time limit in minutes (default 30, range 5 to 1,440). Also sets the Nuclei OpenAPI timeout (minimum 60 minutes) and the Wapiti budget, split across live targets (minimum 5 minutes per target). For each target, Wapiti uses a tenth for crawling and splits the rest evenly across three modules. |
 | `--rate N` | Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging targets. Keep the default on client production systems unless the owner agrees. |
-| `--openapi URL\|FILE` | import an OpenAPI/Swagger spec into ZAP. With `--active`, Nuclei DAST accepts OpenAPI 3 JSON with in-scope servers, no server URL variables, external references, callbacks or links. A remote spec must also be on an authorized origin. |
-| `--header "Name: value"` | repeatable command-line argument (e.g. a bearer token or cookie). Katana and Nuclei read the headers from a temporary file. ZAP receives only the first header via its environment, scoped to the first live target's hostname. |
+| `--openapi URL\|FILE` | import an OpenAPI/Swagger spec into ZAP. With `--active`, VAScope builds one scoped OpenAPI 3 JSON spec for Nuclei DAST and Wapiti. The spec needs in-scope servers and no server URL variables, external references, callbacks or links. A remote spec must also be on an authorized origin. Wapiti uses the spec for the first live target. |
+| `--header "Name: value"` | repeatable command-line argument (e.g. a bearer token or cookie). Katana, Nuclei and Wapiti read the headers from a temporary file. ZAP receives only the first header via its environment, scoped to the first live target's hostname. |
 | `--only LIST` | subset of `trivy,grype,secrets,sast,network,web,tls` |
 | `--out DIR` | empty output folder (default `out/<UTC time>`) |
 | `--check` / `--update` / `--self-test` | tool check, database refresh, built-in safety tests |
@@ -119,7 +125,7 @@ Exit code: `0` complete, `2` finished with a stage that failed or timed out (the
 - **Findings:** one row per finding, most urgent first. Severity is colored, filters are on, and the header and key columns stay in view. Columns:
   - Basics: number, severity, category, title, affected asset, description, evidence, remediation
   - Identifiers and scores: CVE/advisory, CWE, CVSS, EPSS, CISA KEV
-  - Review: tools that found it, confidence (high if two or more tools found it or ZAP confidence is Medium or higher, needs review otherwise), and a status dropdown (unconfirmed, confirmed, false positive, fixed, risk accepted)
+  - Review: tools that found it, confidence (low for Wapiti's heuristic findings based on response changes, high if two or more tools agree or ZAP confidence is Medium or higher, needs review otherwise), and a status dropdown (unconfirmed, confirmed, false positive, fixed, risk accepted). Low-confidence findings are included in the needs-review count.
   - References
 
 Download a real one: **[docs/sample-report.xlsx](docs/sample-report.xlsx)**. It comes from a scan of OWASP Juice Shop, an application built to be insecure.
@@ -134,14 +140,14 @@ are in **[BENCHMARK.md](BENCHMARK.md)**.
 | Test | VAScope | Published reference |
 |---|---|---|
 | OWASP Benchmark, source code (SAST, Youden index) | **75** (77 on the half the rules were not tuned on) | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026, not checked by us: Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark, running app (DAST, pooled informedness) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
+| OWASP Benchmark, running app (DAST, pooled informedness) | **34.2** with ZAP + Nuclei defaults, 34.7 with the default Wapiti budget, 39.3 with a full Wapiti pass | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
 | OWASP Juice Shop 20.5.0, vulnerabilities a scanner should find | **10 of 16** | no single tool inside VAScope finds more than 4 |
 
 Where it is strong and where it is not:
-- **SQL injection:** ZAP and Nuclei together find 88% of the Benchmark's SQL injection tests; Burp Suite Pro found 69% in a 2024 study.
+- **SQL injection.** ZAP and Nuclei together found 90% of the Benchmark's real SQL injection tests. Burp Suite Pro found 69% in a 2024 study.
 - **Weak crypto, hashing and randomness in code:** found with no false positives.
 - **Injection flaws in code:** intra-file taint analysis reduces false positives by following user input through helper functions in the same file. Some safe sinks are still flagged, especially with Semgrep CE.
-- **LDAP and XPath injection over HTTP:** nothing found.
+- **LDAP, path traversal and XPath over HTTP.** ZAP + Nuclei found no LDAP or XPath injection. Adding a full Wapiti pass raised the scores to 26 for LDAP, 58 for path traversal and 40 for XPath. Wapiti's LDAP and possible path traversal findings are low-confidence guesses.
 
 Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 42 minutes on a laptop (Apple silicon, 8 GB RAM):
 
@@ -235,7 +241,7 @@ A report is correct for the day it was produced. To know when a *new* CVE hits a
 |---|---|---|---|
 | Dependencies | Trivy + Grype, cross-checked | Snyk, Black Duck | public advisories only; they add advisories from their own research |
 | Source code | opengrep with intra-file taint + VAScope's own Java rules (OWASP Benchmark 75) | Snyk Code, Checkmarx, CodeQL | above the published commercial scorecards (17 to 33) and the vendor-run Snyk Code (72) and CodeQL (62); own rules for Java only, other languages use a third-party pack |
-| Web and API | ZAP + Nuclei, JS routes, OpenAPI, auth header (OWASP Benchmark 30.4) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no LDAP/XPath injection, weaker path traversal, no browser crawl, no multi-step login flows or business-logic testing yet |
+| Web and API | ZAP + Nuclei + Wapiti, JS routes, OpenAPI, auth header (OWASP Benchmark 34.2 with ZAP + Nuclei defaults, 39.3 with a full Wapiti pass) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no browser crawl (DOM XSS needs ZAP's AJAX spider with a Chrome version that matches its ChromeDriver), multi-step login flows or business-logic testing |
 | Network | Nmap + Nuclei | Nessus, Qualys | no credentialed host checks yet; fewer service CVE checks |
 | Secrets | Gitleaks + TruffleHog | GitGuardian | no live key validation (kept off so a scan never contacts third parties) |
 | Reporting | Excel with evidence, prioritization, review status | built-in report designers | one format (xlsx) |
@@ -259,8 +265,9 @@ Only scan systems you own or have **written permission** to test. `--auth-ref` e
 
 ## License
 
-The VAScope code (`scan.sh`, `report.py`) is under the [MIT License](LICENSE). Each scanner keeps its own license, and you install the scanners yourself. Two need attention if you redistribute or sell a service:
+The VAScope code (`scan.sh`, `report.py`) is under the [MIT License](LICENSE). Each scanner keeps its own license, and you install the scanners yourself. Licenses to check when redistributing or selling a service:
 
 - TruffleHog is AGPL-3.0.
+- Wapiti is GPL-2.0 and runs as a separate program.
 - Nmap is under the NPSL. Embedding it in a commercial product needs an OEM license.
 - The SAST rule pack is a separate choice with its own license; see [SAST rules](#sast-rules).

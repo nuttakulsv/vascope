@@ -19,12 +19,13 @@ VAScope ใช้เครื่องมือ open source หลายตั�
 git clone https://github.com/nuttakulsv/vascope.git && cd vascope
 brew bundle                                          # ติดตั้ง scanner ทั้งหมดตาม Brewfile
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8   # สำหรับ active web scan
 
 ./scan.sh --check                                    # เช็กเครื่องมือ เวอร์ชัน และวันที่ของฐานข้อมูลช่องโหว่
 ./scan.sh --update                                   # อัปเดต Trivy DB + Java DB, Grype DB, nuclei templates, ZAP add-on (ต้องใช้ network)
 ./scan.sh --code /path/to/project                    # dependency + config + secret
 ./scan.sh --target https://app.example.com --auth-ref "PO-2026-001"           # เว็บ + network + TLS แบบไม่โจมตี
-./scan.sh --scope scope.txt --auth-ref "PO-2026-001" --active                # เพิ่ม ZAP active scan + nuclei DAST
+./scan.sh --scope scope.txt --auth-ref "PO-2026-001" --active                # เพิ่ม ZAP active scan + nuclei DAST + Wapiti
 ./scan.sh --target https://api.example.com --auth-ref "PO-2026-001" \
   --openapi https://api.example.com/api-json --header "Authorization: Bearer $TOKEN" --active   # API ที่ต้อง login
 ./scan.sh --code ./app --target https://app.example.com --auth-ref "..." --only web,secrets
@@ -34,12 +35,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - ผลอยู่ที่ `out/<เวลา UTC>/` รายงานคือ `report.xlsx` ตัวอย่างรายงานจริง: [docs/sample-report.xlsx](docs/sample-report.xlsx) (สแกน OWASP Juice Shop)
 - ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
-- `--openapi` ให้ ZAP นำเข้า spec (NestJS `/api-json`, Spring `/v3/api-docs`) ถ้าใส่ `--active` ด้วย Nuclei DAST จะรับ OpenAPI 3 แบบ JSON ที่ server ทุกตัวอยู่ใน scope ไม่มีตัวแปรใน URL ของ server ไม่มี `$ref` ภายนอก และไม่มี `callbacks` หรือ `links` ถ้าโหลด spec ผ่าน URL ตัว URL เองต้องอยู่ใน origin ที่ได้รับอนุญาตด้วย
-- `--active-minutes N` กำหนดเวลาของ ZAP active scan ตั้งแต่ 5 ถึง 1,440 นาที (ค่าเริ่มต้น 30 นาที) ใช้กำหนด timeout ของ Nuclei OpenAPI ด้วย โดย timeout มีค่าต่ำสุด 60 นาที
+- `--openapi` ให้ ZAP นำเข้า spec (NestJS `/api-json`, Spring `/v3/api-docs`) ถ้าใส่ `--active` ด้วย VAScope จะเตรียม OpenAPI 3 แบบ JSON ครั้งเดียวให้ Nuclei DAST และ Wapiti ใช้ร่วมกัน server ทุกตัวต้องอยู่ใน scope และ spec ต้องไม่มีตัวแปรใน URL ของ server, `$ref` ภายนอก, `callbacks` หรือ `links` ถ้าโหลด spec ผ่าน URL ตัว URL เองต้องอยู่ใน origin ที่ได้รับอนุญาตด้วย Wapiti ใช้ spec นี้กับเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
+- `--active-minutes N` กำหนดเวลาของ ZAP active scan ตั้งแต่ 5 ถึง 1,440 นาที (ค่าเริ่มต้น 30 นาที) และกำหนด timeout ของ Nuclei OpenAPI อย่างน้อย 60 นาที Wapiti แบ่งเวลาสแกนให้แต่ละเว็บที่เปิดให้บริการ อย่างน้อยเว็บละ 5 นาที แต่ละเว็บใช้เวลาหนึ่งในสิบสำหรับ crawl แล้วแบ่งเวลาที่เหลือให้ 3 โมดูลเท่า ๆ กัน
 - `--rate N` กำหนดจำนวน request ต่อวินาทีของ nuclei (ค่าเริ่มต้น 50 ช่วง 1 ถึง 1000) เพิ่มค่าได้สำหรับระบบ lab หรือ staging ส่วนระบบ production ของลูกค้าควรใช้ค่าเริ่มต้น เว้นแต่เจ้าของระบบจะอนุญาต
-- `--header` ใช้สแกนส่วนที่ต้อง login รับค่าผ่าน command line และใส่ซ้ำได้ Katana และ Nuclei อ่าน header จากไฟล์ชั่วคราว ส่วน ZAP รับเฉพาะ header ตัวแรกผ่าน environment variable สำหรับ hostname ของเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
-- URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP หรือ nuclei ยิง
-- nuclei ปิด OAST (`-ni`) จึงไม่ส่งข้อมูลไป server ภายนอก
+- `--header` ใช้สแกนส่วนที่ต้อง login รับค่าผ่าน command line และใส่ซ้ำได้ Katana, Nuclei และ Wapiti อ่าน header จากไฟล์ชั่วคราว ส่วน ZAP รับเฉพาะ header ตัวแรกผ่าน environment variable สำหรับ hostname ของเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
+- URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP, Nuclei หรือ Wapiti ยิง
+- nuclei ปิด OAST (`-ni`) และ Wapiti ตั้ง callback endpoint ของ payload เป็น `http://vascope.invalid/` จึงไม่มี callback ไปยัง server ของบุคคลที่สาม
 - EPSS/KEV ดาวน์โหลดทั้งชุดมาเก็บไว้ในเครื่อง รายการ CVE ของลูกค้าจึงไม่ถูกส่งออกไปที่ไหน
 - ฐานข้อมูลที่เก่ากว่า 3 วันจะมีคำเตือน และรายงานจะแสดง "DB … เก่า N วัน" ควรตั้ง cron ให้รัน `./scan.sh --update` ทุกวัน
 - Java/Spring ให้ใช้ `--code` ระบุ directory ที่มีไฟล์ JAR หรือ WAR ที่ build แล้ว เช่น `target/` เพื่อให้เห็น dependency ครบกว่าสแกนเฉพาะ `pom.xml`
@@ -52,11 +53,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Secret | Gitleaks | TruffleHog |
 | Config (Dockerfile, K8s, Terraform) | Trivy | – |
 | Source code ของเราเอง (SAST) | opengrep แบบตามข้อมูลข้ามฟังก์ชัน + rule Java ของ VAScope เอง (ถ้าไม่มี opengrep จะใช้ Semgrep CE แทน ดู "SAST rules" ใน README.md) | – |
-| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และเมื่อใส่ `--active` จะใช้ DAST ตรวจ URL ที่ค้นพบและมี query string กับ OpenAPI ที่เข้าเงื่อนไขข้างต้น) |
+| Web / API | ZAP (spider, ดึง endpoint จาก JS, OpenAPI, passive; active เมื่อใส่ `--active`) | Nuclei (template directory listing ของ VAScope เอง และเมื่อใส่ `--active` จะใช้ DAST ตรวจ URL ที่ค้นพบและมี query string กับ OpenAPI ที่เข้าเงื่อนไขข้างต้น); Wapiti (ตรวจ SQL/XPath injection, path traversal และ LDAP injection เมื่อใส่ `--active`) |
 | Network | naabu + Nmap | Nuclei |
 | TLS | testssl.sh | – |
 
 template ของ VAScope ตรวจ URL หลักของเว็บ, URL ที่ค้นพบ และ directory แม่ รวมกันสูงสุด 2,000 รายการ
+
+Wapiti ต้องใช้ Python 3.12 ขึ้นไป ติดตั้งตามคำสั่งด้านบนได้ทั้ง macOS และ Linux เมื่อใส่ `--active` จะรันต่อจาก ZAP
+ระบบจะค้นหา Wapiti ใน `PATH` แล้วจึงตรวจ `cache/wapiti/bin/wapiti` หรือกำหนด executable โดยตรงผ่าน `VASCOPE_WAPITI`
+หากกำหนดค่าที่ใช้รันไม่ได้ ระบบจะหยุดพร้อมแจ้งข้อผิดพลาด
 
 กำหนด `VASCOPE_OPENGREP` เพื่อเลือก executable โดยตรง หากกำหนดค่าที่ใช้รันไม่ได้ ระบบจะหยุดพร้อมแจ้งข้อผิดพลาด
 ถ้าไม่กำหนด ระบบจะค้นหา opengrep ใน `PATH` แล้วจึงตรวจ `cache/opengrep/opengrep` ถ้ายังไม่พบจะใช้ Semgrep CE
@@ -73,11 +78,12 @@ template ของ VAScope ตรวจ URL หลักของเว็บ, U
 | การทดสอบ | VAScope | ตัวเลขที่เผยแพร่ |
 |---|---|---|
 | OWASP Benchmark ฝั่ง source code (SAST, Youden) | **75** (ครึ่งที่ไม่ได้ใช้จูน rule ได้ 77) | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง เรายังไม่ได้ตรวจซ้ำ) Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, pooled informedness รวมทุกข้อทดสอบ) | **30.4** | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
+| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, pooled informedness รวมทุกข้อทดสอบ) | **34.2** จาก ZAP + Nuclei ที่ใช้ค่าเริ่มต้น, 34.7 เมื่อรวม Wapiti ที่ใช้เวลาสแกนตามค่าเริ่มต้น, 39.3 เมื่อรวม Wapiti ที่สแกนครบรอบ | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
 | OWASP Juice Shop 20.5.0 ช่องโหว่ที่ scanner ควรเจอ | **10 จาก 16** | ไม่มีเครื่องมือตัวไหนใน VAScope เจอเกิน 4 ตัวถ้าใช้ตัวเดียว |
 
-จุดแข็ง: SQL injection (เจอ 88% ของเทสต์, Burp Pro เจอ 69%), crypto/hash/random ที่อ่อนในโค้ด
-จุดอ่อน: LDAP/XPath injection ฝั่ง DAST ยังไม่เจอ, path traversal ยังอ่อน, rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นยังใช้ opengrep-rules)
+ZAP + Nuclei เจอ 90% ของเทสต์ที่มี SQL injection จริง ส่วน Burp Pro เจอ 69% จุดแข็งฝั่งโค้ดคือการตรวจ crypto/hash/random ที่อ่อน
+ZAP + Nuclei ไม่เจอ LDAP หรือ XPath injection เมื่อรวมผล Wapiti ที่สแกนครบรอบ คะแนนเป็น 26 สำหรับ LDAP, 58 สำหรับ path traversal และ 40 สำหรับ XPath ผล LDAP และ "Possible …" ของ path traversal เป็นผลจากการอนุมานที่มีความน่าเชื่อถือระดับ "ต่ำ"
+DAST ยังไม่มี browser crawl, การ login หลายขั้นตอน หรือการทดสอบ business logic การตรวจ DOM XSS ต้องใช้ AJAX spider ของ ZAP กับ Chrome ที่เวอร์ชันตรงกับ ChromeDriver ส่วน rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นใช้ opengrep-rules)
 rule Java ของ VAScope เขียนและจูนโดยดูเฉพาะข้อเลขคู่ของ OWASP Benchmark แล้ววัดข้อเลขคี่ทีหลังครั้งเดียว ได้ 77 ซึ่งสูงกว่าครึ่งที่จูน (71) เป็นหลักฐานสนับสนุนว่า rule ใช้กับข้อที่ไม่เคยเห็นระหว่างจูนได้ดี แต่ยังสรุปไม่ได้ว่าไม่มี overfitting เพราะมีข้อทดสอบที่คล้ายกันข้ามชุด
 FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
 sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
@@ -94,7 +100,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 |---|---|---|---|---|
 | 1. หาเป้าหมาย | subfinder, httpx, naabu, Nmap, katana (+ Amass) | หา subdomain, เว็บ, port, service, URL | รายชื่อ asset ในหัวข้อขอบเขต | Censys ASM / Cortex Xpanse |
 | 2. Network / Server | Greenbone CE + Nuclei | หา CVE ของ OS และ service | CVE, CVSS, plugin ID | **Nessus Professional** |
-| 3. Web app | ZAP + Nuclei | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + request/response | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
+| 3. Web app | ZAP + Nuclei + Wapiti (OWASP Benchmark ได้ 34.2 จาก ZAP + Nuclei ที่ใช้ค่าเริ่มต้น และ 39.3 เมื่อรวม Wapiti ที่สแกนครบรอบ) | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + หลักฐาน | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
 | 4. Dependency / Container | Trivy + Grype (Syft) | หา library และ image ที่มี CVE | CVE + เวอร์ชันที่ต้องอัปเกรด | Snyk / Black Duck |
 | 5. SSL/TLS | testssl.sh + Nuclei | ตรวจ protocol, cipher, certificate | ผลการตั้งค่า TLS | ไม่ต้องซื้อ ใช้ตัวฟรีก็พอ |
 | 6. Secret ที่หลุด | TruffleHog + Gitleaks | หา key/password ที่หลุด | ชื่อ rule, ไฟล์และบรรทัดที่พบ | GitGuardian |
@@ -125,12 +131,12 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | Amass | หา asset แบบลึก (ใช้กับลูกค้าที่มีโดเมนเยอะ) | github.com/owasp-amass/amass | Apache-2.0 |
 
 ### 2. สแกนช่องโหว่ด้วยเครื่องมือเสริมกัน
-ข้อที่เครื่องมืออย่างน้อย 2 ตัวเห็นตรงกัน หรือ ZAP มีความมั่นใจตั้งแต่ระดับ Medium ขึ้นไป จะได้ความน่าเชื่อถือระดับสูง ส่วนข้ออื่นจะขึ้นว่า "ต้องตรวจสอบ" สถานะเริ่มต้นของทุกข้อคือ "ยังไม่ยืนยัน" แล้วให้ผู้ตรวจเป็นคนกำหนดสถานะการยืนยัน
+ผล Wapiti ที่อนุมานจากการตอบสนองที่เปลี่ยนไปจะได้ความน่าเชื่อถือระดับ "ต่ำ" และไม่นำไปตรวจทานกับผลของเครื่องมืออื่น ข้อที่เครื่องมืออย่างน้อย 2 ตัวเห็นตรงกัน หรือ ZAP มีความมั่นใจตั้งแต่ระดับ Medium ขึ้นไป จะได้ความน่าเชื่อถือระดับสูง ส่วนข้ออื่นจะขึ้นว่า "ต้องตรวจสอบ" สรุปจำนวนข้อที่ต้องให้คนตรวจสอบจะรวมข้อที่มีความน่าเชื่อถือระดับต่ำด้วย สถานะเริ่มต้นของทุกข้อคือ "ยังไม่ยืนยัน" แล้วให้ผู้ตรวจเป็นคนกำหนดสถานะการยืนยัน
 
 | ประเภท | ตัวหลัก | ตัวตรวจทาน |
 |---|---|---|
 | Network / Server | Greenbone Community Edition (OpenVAS) | Nuclei |
-| Web app | ZAP | Nuclei |
+| Web app | ZAP | Nuclei, Wapiti (`--active`) |
 | Dependency / Container | Trivy | Grype (ใช้ Syft ทำ SBOM) |
 | SSL/TLS | testssl.sh | Nuclei (ssl templates) |
 | Secret ที่หลุด | TruffleHog (ปิดการทดสอบว่า key ยังใช้งานได้หรือไม่) | Gitleaks |
@@ -140,6 +146,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 | Greenbone / OpenVAS | github.com/greenbone/openvas-scanner | GPL-2.0 |
 | Nuclei | github.com/projectdiscovery/nuclei (template: projectdiscovery/nuclei-templates) | MIT |
 | ZAP (เดิมชื่อ OWASP ZAP) | github.com/zaproxy/zaproxy | Apache-2.0 |
+| Wapiti | github.com/wapiti-scanner/wapiti | GPL-2.0 (รันเป็นโปรแกรมแยก) |
 | Trivy | github.com/aquasecurity/trivy | Apache-2.0 |
 | Grype | github.com/anchore/grype | Apache-2.0 |
 | Syft | github.com/anchore/syft | Apache-2.0 |
