@@ -16,7 +16,6 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
 
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -347,7 +346,9 @@ def load_feeds(cves):
 VERSION_FILES = {'.nvmrc': 'nodejs', '.node-version': 'nodejs', '.python-version': 'python'}
 PRUNE = {'node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'target', '.venv', 'venv', '__pycache__'}
 # [ \t], not \s: a match must stay on one line, or blank lines make the search quadratic
-IMAGE = re.compile(r'^[ \t]*(?:FROM[ \t]+(?:--platform=\S+[ \t]+)?|image:[ \t]*["\']?)([^\s"\'#]+)', re.M | re.I)
+IMAGE = re.compile(r'^[ \t]*(?:FROM[ \t]+(?:--platform=\S+[ \t]+)?|image:[ \t]*["\']?)([^\s"\'#]+)'
+                   r'(?:[ \t]+AS[ \t]+([\w.-]+))?', re.M | re.I)
+ARG = re.compile(r'^[ \t]*ARG[ \t]+(\w+)=["\']?([^\s"\'$]+)', re.M | re.I)
 
 
 def eol_data():
@@ -363,7 +364,7 @@ def image_keys(ref):
     path, _, tag = ref.split('@')[0].rpartition(':')
     if not path or '/' in tag:
         path, tag = ref.split('@')[0], ''
-    if '$' in ref or tag == 'latest':
+    if tag == 'latest':
         tag = ''
     parts = path.lower().split('/')
     if len(parts) > 1 and ('.' in parts[0] or ':' in parts[0] or parts[0] == 'localhost'):
@@ -416,11 +417,18 @@ def components(out, root, skipped):
             if text is None:
                 skipped.append(cut(relpath(path, root), 120))
             elif docker:
-                stages = {a.lower() for a in re.findall(r'[ \t]AS[ \t]+([\w.-]+)[ \t]*$', text, re.M | re.I)}
-                for ref in IMAGE.findall(text):
-                    if ref.lower() not in stages | {'scratch'}:
+                args, stages = {}, {'scratch'}
+                for k, v in ARG.findall(text):
+                    args.setdefault(k, v)  # the first is the global one a FROM line can use
+                for ref, stage in IMAGE.findall(text):
+                    ref = re.sub(r'\$\{?(\w+)\}?', lambda m: args.get(m.group(1), m.group(0)), ref)
+                    if '$' in ref:  # a build variable with no default: which image is unknown
+                        skipped.append(cut(f'{relpath(path, root)} ({ref})', 120))
+                    elif ref.lower() not in stages:  # a name only an earlier FROM ... AS gave is a stage
                         keys, tag = image_keys(ref)
                         yield keys, tag, f'{relpath(path, root)} ({ref})'
+                    if stage:
+                        stages.add(stage.lower())
             else:
                 yield [f'name:{VERSION_FILES[name]}'], (text.splitlines() or [''])[0].strip(), relpath(path, root)
 
@@ -484,7 +492,7 @@ def load_eol(F, out, root):
               fix=f"อัปเกรดเป็น {label} {to['name']} หรือใหม่กว่า" if to else
               f'เปลี่ยนไปใช้ซอฟต์แวร์ที่ยังได้รับการสนับสนุนแทน {label}',
               refs=[f"https://endoflife.date/{p['name']}"])
-    note = (f", อ่านไม่ได้ {len(skipped)} ไฟล์: {', '.join(skipped[:3])}" if skipped else '') + \
+    note = (f", ตรวจไม่ครบ {len(skipped)} รายการ: {', '.join(skipped[:3])}" if skipped else '') + \
         (f", เทียบรุ่นไม่ได้: {', '.join(sorted(unsure)[:5])}" if unsure else '')
     return f"endoflife.date {str(data.get('generated_at', ''))[:10]}: เทียบรุ่นได้ {checked} รายการ{note}", \
         not skipped, unsure
@@ -569,9 +577,13 @@ def advisories(f):
     return ', '.join((sorted(f['cve']) or sorted(f['adv']))[:5])
 
 
+XML_BAD = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')  # not allowed in XML 1.0
+
+
 def clean(v):
-    """openpyxl refuses control characters, so one in scanner text or a file name would cost the whole report"""
-    return ILLEGAL_CHARACTERS_RE.sub('?', v) if isinstance(v, str) else v
+    """a control character, lone surrogate (an undecodable file name) or U+FFFE in scanner text or a file
+    name would cost the whole report: openpyxl or the XML writer refuses it"""
+    return XML_BAD.sub('?', v) if isinstance(v, str) else v
 
 
 def cut(s, n):
@@ -898,8 +910,8 @@ def selftest():
         with open(os.path.join(d, name), 'w') as fh:
             fh.write(obj if isinstance(obj, str) else json.dumps(obj))
 
-    w('src/Dockerfile', 'FROM --platform=linux/amd64 node:18-alpine AS build\nFROM debian:bookworm-slim\n'
-                        'FROM build\nFROM node:${NODE}\nFROM node:latest\n')
+    w('src/Dockerfile', 'ARG NODE=18\nFROM --platform=linux/amd64 node:18-alpine AS build\nFROM debian:bookworm-slim\n'
+                        'FROM build\nFROM node:${NODE}\nFROM node:latest\nARG NODE=99\n')
     w('src/compose.yaml', 'services:\n  web:\n    image: "docker.io/library/node:24.1"\n')
     w('src/.nvmrc', 'v18.19.0\n')
     w('src/node_modules/x/Dockerfile', 'FROM node:16\n')  # dependencies' own files are not the app's
@@ -930,7 +942,7 @@ def selftest():
       json.dumps({'template-id': 'sqli-error-based', 'type': 'http', 'matched-at': "https://x.test/s?q=1'",
                   'info': {'name': 'SQLi', 'severity': 'critical', 'tags': ['sqli', 'dast']}}) + '\n' +
       json.dumps({'template-id': 'bell', 'type': 'http', 'matched-at': 'https://x.test/',
-                  'info': {'name': 'Bell\x07 alert', 'severity': 'low'}}) + '\n')
+                  'info': {'name': 'Bell\x07 alert\udcff\ufffe', 'severity': 'low'}}) + '\n')
     zap = json.load(open(os.path.join(d, 'zap.json')))
     zap['site'][0]['alerts'].append({'pluginid': '40018', 'name': 'ZAP SQLi', 'riskcode': '3', 'confidence': '2',
                                      'cweid': '89', 'instances': [{'uri': 'https://x.test/s?q=1', 'method': 'GET'}]})
@@ -986,7 +998,7 @@ def selftest():
     assert not [c.coordinate for row in ws.iter_rows() for c in row if c.data_type == 'f'], \
         'scanner text became a formula'
     confidence = {row[3].value: row[IDX['ความน่าเชื่อถือ'] - 1].value for row in ws.iter_rows(min_row=2)}
-    assert 'Bell? alert' in confidence, 'a control character in scanner text'
+    assert 'Bell? alert??' in confidence, 'a control character, lone surrogate or U+FFFE in scanner text'
     assert confidence['ZAP-only XSS'] == 'สูง: ZAP มั่นใจระดับ Medium'
     assert confidence['ZAP-only SSRF'] == 'ต้องตรวจสอบ: พบโดยเครื่องมือเดียว'
     assert confidence['Possible Path Traversal (unconfirmed)'].startswith('ต่ำ:')
@@ -1008,7 +1020,7 @@ def selftest():
     assert eol['Next.js 14']['fix'] == 'อัปเกรดเป็น Next.js 15 หรือใหม่กว่า'
     node = eol['Node.js 18']
     assert node['severity'] == 'High' and node['fix'] == 'อัปเกรดเป็น Node.js 24 หรือใหม่กว่า', node
-    assert node['locs'] == {'.nvmrc', 'Dockerfile (node:18-alpine)'}, node['locs']
+    assert node['locs'] == {'.nvmrc', 'Dockerfile (node:18-alpine)', 'Dockerfile (node:18)'}, node['locs']
     assert eol['Next.js 14']['severity'] == 'Low' and 'extended support' in eol['Next.js 14']['description']
     assert eol['Next.js 14']['locs'] == {'/package-lock.json'} and eol['Debian 12']['severity'] == 'High'
     by = {r['title']: r['owasp'] for r in rows}
@@ -1017,8 +1029,8 @@ def selftest():
     assert {r['owasp'] for r in rows if r['category'] in ('Dependency', 'EOL')} == {'A03 Software Supply Chain Failures'}
     assert {r['owasp'] for r in rows if r['category'] == 'Secret'} == {'A07 Authentication Failures'}
     summary = {row[0].value: row[1].value for row in load_workbook(path)['สรุป'].iter_rows() if row[0].value}
-    assert summary['ข้อมูล EOL'] == 'endoflife.date 2099-01-01: เทียบรุ่นได้ 8 รายการ, เทียบรุ่นไม่ได้: Node.js', \
-        summary['ข้อมูล EOL']  # node:${NODE} and node:latest; FROM build names a stage, not an image
+    assert summary['ข้อมูล EOL'] == 'endoflife.date 2099-01-01: เทียบรุ่นได้ 9 รายการ, เทียบรุ่นไม่ได้: Node.js', \
+        summary['ข้อมูล EOL']  # node:${NODE} resolves from its ARG; node:latest is unknown; FROM build is a stage
     assert summary['A05 Injection'] == f"=COUNTIFS('{FS}'!$K:$K,\"*A05*\",'{FS}'!$B:$B,B$" + \
         str(next(r for r in load_workbook(path)['สรุป'].iter_rows() if r[0].value == 'หมวด')[0].row) + ')'
 
@@ -1095,10 +1107,12 @@ def selftest():
     os.symlink(os.path.join(src, 'compose.yaml'), os.path.join(src, 'compose.link.yaml'))
     os.mkfifo(os.path.join(src, '.node-version'))
     w('src/compose.yml', '\n' * 200000 + 'image: node:16\n')
+    w('src/Dockerfile.var', '# copy this as node\nFROM ${BASE}\nFROM node\n')  # no stage named node
     t0, skipped = time.time(), []
     found = list(components(d, src, skipped))
     assert time.time() - t0 < 5, 'reading the scanned tree stalled'
-    assert sorted(skipped) == ['.node-version', 'Dockerfile.zero'], skipped
+    assert sorted(skipped) == ['.node-version', 'Dockerfile.var (${BASE})', 'Dockerfile.zero'], skipped
+    assert any(where == 'Dockerfile.var (node)' and v == '' for _, v, where in found), found
     assert any(k == ['pkg:docker/library/node', 'name:node'] and v == '16' for k, v, _ in found), found
     assert any(where.startswith('compose.link.yaml') for _, _, where in found), 'a link inside the tree was not read'
 
