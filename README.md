@@ -149,15 +149,15 @@ Where it is strong and where it is not:
 - **Injection flaws in code:** intra-file taint analysis reduces false positives by following user input through helper functions in the same file. Some safe sinks are still flagged, especially with Semgrep CE.
 - **LDAP, path traversal and XPath over HTTP.** ZAP + Nuclei found no LDAP or XPath injection. Adding a full Wapiti pass raised the scores to 26 for LDAP, 58 for path traversal and 40 for XPath. Wapiti's LDAP and possible path traversal findings are low-confidence guesses.
 
-Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 42 minutes on a laptop (Apple silicon, 8 GB RAM):
+Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 26 minutes on a laptop (Apple silicon, 8 GB RAM), most of it Nuclei at the default `--rate 50`:
 
 | | Result |
 |---|---|
 | Dependencies | 117 unique; Trivy 116, Grype 112, **111 found by both** after CVE ⇄ GHSA alias matching |
 | Code (SAST) | 53 findings, including both SQL injections at the exact lines Juice Shop marks as vulnerable |
-| Web | SQL injection in `/rest/products/search?q=` found by ZAP, Nuclei DAST and SAST; directory listing on `/ftp`; metrics without auth |
+| Web | SQL injection in `/rest/products/search?q=` found by ZAP, Nuclei DAST, Wapiti and SAST; directory listing on `/ftp`; metrics without auth |
 | Endpoints discovered | 165 in scope, most of them pulled from the Angular bundle, which a plain crawler cannot see |
-| Secrets | 143 (Juice Shop ships deliberate keys and JWTs), raw secret fields removed from secret findings |
+| Secrets | 114 (Juice Shop ships deliberate keys and JWTs; the count varies with the JWTs in its own `logs/`), raw secret fields removed from secret findings |
 | IaC | 24 Terraform misconfigurations from its `codefixes/` exercises |
 
 ## Framework coverage

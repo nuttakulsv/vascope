@@ -269,16 +269,23 @@ Every stage was run once, against Juice Shop on 127.0.0.1 and its source tree, w
 | Dependencies, secrets and web (ZAP, Nuclei), before SAST was added | 6 / 16 (38%) |
 | + SAST (Semgrep CE + opengrep-rules) | 9 / 16 (56%) |
 | + VAScope's directory-listing Nuclei template, all stages in one run | **10 / 16 (62%)** |
+| + Wapiti, all stages in one run (current code) | **10 / 16 (62%)** |
+
+The current run took 25.7 minutes, down from 56 before Nuclei stopped scanning the app's port a second
+time. Nuclei's main pass took 1,214 s: about 10,000 templates against one site at the default `--rate 50`,
+so it is bound by the request rate (150 s at `--rate 300` on the OWASP Benchmark). ZAP took 184 s. Wapiti
+took 6 s: without a browser it sees one parameterized URL in this Angular app, and found the SQL injection
+there.
 
 **No single tool finds more than 4 of the 16.** Together they find 10, because each one sees a different
 part of the application:
 
 | Vulnerability | Found by | Why that tool |
 |---|---|---|
-| SQL injection, product search | ZAP, Nuclei, Semgrep | a GET parameter: every approach reaches it |
-| SQL injection, login (JSON body) | Semgrep | the crawlers never send a JSON login body |
-| Reflected XSS, order tracking | Semgrep | rendered by Angular in the browser; no browser crawl ran |
-| Open redirect (allowlist checked with `includes()`) | Semgrep | needs a crafted bypass URL |
+| SQL injection, product search | ZAP, Nuclei, Wapiti, opengrep | a GET parameter: every approach reaches it |
+| SQL injection, login (JSON body) | opengrep | the crawlers never send a JSON login body |
+| Reflected XSS, order tracking | opengrep | rendered by Angular in the browser; no browser crawl ran |
+| Open redirect (allowlist checked with `includes()`) | opengrep | needs a crafted bypass URL |
 | Directory listing on `/ftp` | Nuclei (VAScope template) | ZAP has no rule for Express `serve-index` |
 | Prometheus metrics without auth | Nuclei | an exposure template |
 | Stack traces in error responses | ZAP | passive check on every response |
@@ -296,11 +303,11 @@ Missed, and what would close the gap:
 
 Notes, so the numbers can be checked:
 
-- **Reflected XSS** is counted because Semgrep flags the exact sink, `bypassSecurityTrustHtml` with the
+- **Reflected XSS** is counted because opengrep flags the exact sink, `bypassSecurityTrustHtml` with the
   order id interpolated (`track-result.component.ts:49`). The rule labels it CWE-116 (output encoding), so
   the scorer counts CWE-116 as part of the XSS family. Counting the CWE-79 label only, the result would be
   9 of 16.
-- **Open redirect:** Semgrep flags the redirect itself (`routes/redirect.ts:18`). The flawed allowlist
+- **Open redirect:** opengrep flags the redirect itself (`routes/redirect.ts:18`). The flawed allowlist
   check it relies on is in `lib/insecurity.ts:136`.
 - **The directory-listing template was written after the first run showed the gap.** It is generic:
   it recognizes the index pages of Apache, nginx, IIS, Tomcat, Jetty, Python and Express.
