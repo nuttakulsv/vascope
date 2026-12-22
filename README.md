@@ -102,7 +102,8 @@ different executable; an invalid override stops the run with an error.
 | `--target URL` / `--scope FILE` | hosts or URLs in scope (repeatable / one per line) |
 | `--auth-ref TEXT` | your written authorization reference; required for any target |
 | `--active` | also send attack payloads (ZAP active scan, Nuclei DAST, Wapiti) |
-| `--active-minutes N` | ZAP active-scan time limit in minutes (default 30, range 5 to 1,440). Also sets the Nuclei OpenAPI timeout (minimum 60 minutes) and the Wapiti budget, split across live targets (minimum 5 minutes per target). For each target, Wapiti uses a tenth for crawling and splits the rest evenly across three modules. |
+| `--active-minutes N` | ZAP active-scan time limit in minutes (default 30, range 5 to 1,440). Also sets the Nuclei OpenAPI timeout (minimum 60 minutes) and the Wapiti budget unless `--wapiti-minutes` is given. |
+| `--wapiti-minutes N` | Wapiti budget in minutes (range 5 to 1,440), split across live targets (minimum 5 minutes per target). For each target, Wapiti uses a tenth for crawling and splits the rest evenly across three modules. Large apps need more than 30, for example `--wapiti-minutes 90`. ZAP keeps `--active-minutes`: a 90-minute ZAP scan of the OWASP Benchmark filled its heap on an 8 GB machine. |
 | `--rate N` | Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging targets. Keep the default on client production systems unless the owner agrees. |
 | `--openapi URL\|FILE` | import an OpenAPI/Swagger spec into ZAP. With `--active`, VAScope builds one scoped OpenAPI 3 JSON spec for Nuclei DAST and Wapiti. The spec needs in-scope servers and no server URL variables, external references, callbacks or links. A remote spec must also be on an authorized origin. Wapiti uses the spec for the first live target. |
 | `--header "Name: value"` | repeatable command-line argument (e.g. a bearer token or cookie). Katana, Nuclei and Wapiti read the headers from a temporary file. ZAP receives only the first header via its environment, scoped to the first live target's hostname. |
@@ -140,14 +141,14 @@ are in **[BENCHMARK.md](BENCHMARK.md)**.
 | Test | VAScope | Published reference |
 |---|---|---|
 | OWASP Benchmark, source code (SAST, Youden index) | **75** (77 on the half the rules were not tuned on) | commercial SAST in OWASP's scorecards: 17 to 33 (2016). Vendor-run in 2026, not checked by us: Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark, running app (DAST, pooled informedness) | **34.2** with ZAP + Nuclei defaults, 34.7 with the default Wapiti budget, 39.3 with a full Wapiti pass | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
+| OWASP Benchmark, running app (DAST, pooled informedness) | **36.9** in one run of ZAP, Nuclei and Wapiti with `--wapiti-minutes 90`; 34.2 with ZAP + Nuclei alone | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (Thota & Vemula, 2024) |
 | OWASP Juice Shop 20.5.0, vulnerabilities a scanner should find | **10 of 16** | no single tool inside VAScope finds more than 4 |
 
 Where it is strong and where it is not:
 - **SQL injection.** ZAP and Nuclei together found 90% of the Benchmark's real SQL injection tests. Burp Suite Pro found 69% in a 2024 study.
 - **Weak crypto, hashing and randomness in code:** found with no false positives.
 - **Injection flaws in code:** intra-file taint analysis reduces false positives by following user input through helper functions in the same file. Some safe sinks are still flagged, especially with Semgrep CE.
-- **LDAP, path traversal and XPath over HTTP.** ZAP + Nuclei found no LDAP or XPath injection. Adding a full Wapiti pass raised the scores to 26 for LDAP, 58 for path traversal and 40 for XPath. Wapiti's LDAP and possible path traversal findings are low-confidence guesses.
+- **LDAP, path traversal and XPath over HTTP.** ZAP + Nuclei found no LDAP or XPath injection. Adding Wapiti with `--wapiti-minutes 90` raised the scores to 44 for LDAP, 30 for path traversal and 40 for XPath. Wapiti's LDAP and possible path traversal findings are low-confidence guesses.
 
 Juice Shop run: `--code` on the release plus `--target http://127.0.0.1:3000 --active`, 26 minutes on a laptop (Apple silicon, 8 GB RAM), most of it Nuclei at the default `--rate 50`:
 
@@ -241,7 +242,7 @@ A report is correct for the day it was produced. To know when a *new* CVE hits a
 |---|---|---|---|
 | Dependencies | Trivy + Grype, cross-checked | Snyk, Black Duck | public advisories only; they add advisories from their own research |
 | Source code | opengrep with intra-file taint + VAScope's own Java rules (OWASP Benchmark 75) | Snyk Code, Checkmarx, CodeQL | above the published commercial scorecards (17 to 33) and the vendor-run Snyk Code (72) and CodeQL (62); own rules for Java only, other languages use a third-party pack |
-| Web and API | ZAP + Nuclei + Wapiti, JS routes, OpenAPI, auth header (OWASP Benchmark 34.2 with ZAP + Nuclei defaults, 39.3 with a full Wapiti pass) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no browser crawl (DOM XSS needs ZAP's AJAX spider with a Chrome version that matches its ChromeDriver), multi-step login flows or business-logic testing |
+| Web and API | ZAP + Nuclei + Wapiti, JS routes, OpenAPI, auth header (OWASP Benchmark 36.9 with `--wapiti-minutes 90`, 34.2 with ZAP + Nuclei alone) | Burp Suite Pro (35.1 in a 2024 study), Invicti | no DOM XSS (ZAP's AJAX spider and DOM XSS rule missed it on Juice Shop, see BENCHMARK.md), multi-step login flows or business-logic testing |
 | Network | Nmap + Nuclei | Nessus, Qualys | no credentialed host checks yet; fewer service CVE checks |
 | Secrets | Gitleaks + TruffleHog | GitGuardian | no live key validation (kept off so a scan never contacts third parties) |
 | Reporting | Excel with evidence, prioritization, review status | built-in report designers | one format (xlsx) |

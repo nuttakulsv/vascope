@@ -517,7 +517,8 @@ def prepare_output(path):
     return path.resolve()
 
 
-def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30, rate=50):
+def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(), minutes=30, rate=50,
+         wapiti_minutes=None):
     check_report()
     started = datetime.now().strftime('%Y-%m-%d %H:%M')
     needed = [name for name in SCANNERS if name in selected or
@@ -604,7 +605,7 @@ def scan(code, out, selected, targets, auth_ref, active, openapi=None, headers=(
         work = Path(tempfile.mkdtemp(prefix='va-web-'))
         try:
             partial |= not web_and_network(targets, out, work, selected, active, stage, coverage,
-                                          openapi, headers, minutes, rate)
+                                          openapi, headers, minutes, rate, wapiti_minutes)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -836,7 +837,8 @@ def jsonl_into(items):
     return lambda line: line.strip() and items.append(json.loads(line))
 
 
-def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30, rate=50):
+def web_and_network(targets, out, work, selected, active, stage, coverage, openapi=None, headers=(), minutes=30, rate=50,
+                    wapiti_minutes=None):
     """Authorized remote checks. Without --active nothing sends attack payloads."""
     ok = True
     # --header accepts repeatable command-line arguments. Katana and Nuclei read them from a 0600 file
@@ -990,7 +992,7 @@ def web_and_network(targets, out, work, selected, active, stage, coverage, opena
         if active:
             def wapiti():
                 merged = {'classifications': {}, 'vulnerabilities': {}}
-                seconds = max(300, minutes * 60 // len(live))
+                seconds = max(300, (wapiti_minutes or minutes) * 60 // len(live))
                 crawl, per_module = wapiti_budget(seconds)
                 env = dict(os.environ, HOME=str(work), TMPDIR=str(work), PYTHONDONTWRITEBYTECODE='1')
                 for i, target in enumerate(live):
@@ -1245,6 +1247,9 @@ def main():
                         help='ZAP active-scan time limit in minutes (default 30, range 5 to 1440); '
                              'also sets the Nuclei OpenAPI timeout (minimum 60 minutes) and Wapiti scan time '
                              '(split across live targets, minimum 5 minutes per target)')
+    parser.add_argument('--wapiti-minutes', type=int, metavar='N',
+                        help='Wapiti scan time instead of --active-minutes (range 5 to 1440). Large apps need more '
+                             'than 30; ZAP stays at --active-minutes, since a longer ZAP scan needs more memory')
     parser.add_argument('--rate', type=int, default=50, metavar='N',
                         help='Nuclei requests per second (default 50, range 1 to 1000). Higher rates are for lab or staging '
                              'targets. Keep the default on client production systems unless the owner agrees.')
@@ -1292,6 +1297,8 @@ def main():
         raise UsageError('--active needs --target or --scope')
     if not 5 <= args.active_minutes <= 1440:
         raise UsageError('--active-minutes expects 5 to 1440')
+    if args.wapiti_minutes is not None and not 5 <= args.wapiti_minutes <= 1440:
+        raise UsageError('--wapiti-minutes expects 5 to 1440')
     if not 1 <= args.rate <= 1000:
         raise UsageError('--rate expects 1 to 1000')
     if (args.openapi or args.header) and not targets:
@@ -1309,7 +1316,7 @@ def main():
     out = args.out if args.out is not None else HERE / 'out' / stamp
     return scan(args.code.resolve() if args.code else None, out.absolute(), selected, targets,
                 (args.auth_ref or '').strip() or None, args.active, args.openapi, tuple(args.header),
-                args.active_minutes, args.rate)
+                args.active_minutes, args.rate, args.wapiti_minutes)
 
 
 def interrupted(signum, frame):

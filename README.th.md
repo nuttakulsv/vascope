@@ -36,7 +36,8 @@ python3.12 -m venv cache/wapiti && cache/wapiti/bin/pip install wapiti3==3.3.8  
 - ทุกครั้งที่สแกนเป้าหมาย ต้องใส่ `--auth-ref` (เลขอ้างอิงหนังสืออนุญาต) และเลขนี้จะแสดงในรายงาน
 - ถ้าไม่ใส่ `--active` จะไม่ส่ง payload โจมตี มีแค่ probe, port scan, crawl, nuclei แบบไม่ intrusive และ ZAP passive
 - `--openapi` ให้ ZAP นำเข้า spec (NestJS `/api-json`, Spring `/v3/api-docs`) ถ้าใส่ `--active` ด้วย VAScope จะเตรียม OpenAPI 3 แบบ JSON ครั้งเดียวให้ Nuclei DAST และ Wapiti ใช้ร่วมกัน server ทุกตัวต้องอยู่ใน scope และ spec ต้องไม่มีตัวแปรใน URL ของ server, `$ref` ภายนอก, `callbacks` หรือ `links` ถ้าโหลด spec ผ่าน URL ตัว URL เองต้องอยู่ใน origin ที่ได้รับอนุญาตด้วย Wapiti ใช้ spec นี้กับเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
-- `--active-minutes N` กำหนดเวลาของ ZAP active scan ตั้งแต่ 5 ถึง 1,440 นาที (ค่าเริ่มต้น 30 นาที) และกำหนด timeout ของ Nuclei OpenAPI อย่างน้อย 60 นาที Wapiti แบ่งเวลาสแกนให้แต่ละเว็บที่เปิดให้บริการ อย่างน้อยเว็บละ 5 นาที แต่ละเว็บใช้เวลาหนึ่งในสิบสำหรับ crawl แล้วแบ่งเวลาที่เหลือให้ 3 โมดูลเท่า ๆ กัน
+- `--active-minutes N` กำหนดเวลาของ ZAP active scan ตั้งแต่ 5 ถึง 1,440 นาที (ค่าเริ่มต้น 30 นาที) และกำหนด timeout ของ Nuclei OpenAPI อย่างน้อย 60 นาที ถ้าไม่ได้ระบุ `--wapiti-minutes` จะใช้เป็นเวลาของ Wapiti ด้วย
+- `--wapiti-minutes N` กำหนดเวลาของ Wapiti ตั้งแต่ 5 ถึง 1,440 นาที แบ่งให้แต่ละเว็บที่เปิดให้บริการ อย่างน้อยเว็บละ 5 นาที แต่ละเว็บใช้เวลาหนึ่งในสิบสำหรับ crawl แล้วแบ่งเวลาที่เหลือให้ 3 โมดูลเท่า ๆ กัน แอปขนาดใหญ่ควรให้มากกว่า 30 นาที เช่น `--wapiti-minutes 90` โดย ZAP ยังใช้เวลาตาม `--active-minutes` เพราะเมื่อให้ ZAP สแกน OWASP Benchmark 90 นาทีบนเครื่อง RAM 8 GB heap ของ ZAP เต็ม
 - `--rate N` กำหนดจำนวน request ต่อวินาทีของ nuclei (ค่าเริ่มต้น 50 ช่วง 1 ถึง 1000) เพิ่มค่าได้สำหรับระบบ lab หรือ staging ส่วนระบบ production ของลูกค้าควรใช้ค่าเริ่มต้น เว้นแต่เจ้าของระบบจะอนุญาต
 - `--header` ใช้สแกนส่วนที่ต้อง login รับค่าผ่าน command line และใส่ซ้ำได้ Katana, Nuclei และ Wapiti อ่าน header จากไฟล์ชั่วคราว ส่วน ZAP รับเฉพาะ header ตัวแรกผ่าน environment variable สำหรับ hostname ของเว็บแรกที่ตรวจพบว่าเปิดให้บริการ
 - URL ที่ crawl ได้หรือดึงจาก JS จะถูกตัดให้เหลือเฉพาะ origin ที่ได้รับอนุญาต ก่อนส่งให้ ZAP, Nuclei หรือ Wapiti ยิง
@@ -78,12 +79,12 @@ Wapiti ต้องใช้ Python 3.12 ขึ้นไป ติดตั้�
 | การทดสอบ | VAScope | ตัวเลขที่เผยแพร่ |
 |---|---|---|
 | OWASP Benchmark ฝั่ง source code (SAST, Youden) | **75** (ครึ่งที่ไม่ได้ใช้จูน rule ได้ 77) | SAST เชิงพาณิชย์ใน scorecard ของ OWASP ปี 2016 ได้ 17–33, ปี 2026 (ผู้ขายวัดเอง เรายังไม่ได้ตรวจซ้ำ) Snyk Code 72, CodeQL 62 |
-| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, pooled informedness รวมทุกข้อทดสอบ) | **34.2** จาก ZAP + Nuclei ที่ใช้ค่าเริ่มต้น, 34.7 เมื่อรวม Wapiti ที่ใช้เวลาสแกนตามค่าเริ่มต้น, 39.3 เมื่อรวม Wapiti ที่สแกนครบรอบ | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
+| OWASP Benchmark ฝั่งแอปที่รันอยู่ (DAST, pooled informedness รวมทุกข้อทดสอบ) | **36.9** จากการรัน ZAP, Nuclei และ Wapiti ในรอบเดียวด้วย `--wapiti-minutes 90`; 34.2 จาก ZAP + Nuclei อย่างเดียว | Burp Suite Pro 35.1, ZAP 27.1, Acunetix 20.3 (งานวิจัย BTH ปี 2024) |
 | OWASP Juice Shop 20.5.0 ช่องโหว่ที่ scanner ควรเจอ | **10 จาก 16** | ไม่มีเครื่องมือตัวไหนใน VAScope เจอเกิน 4 ตัวถ้าใช้ตัวเดียว |
 
 ZAP + Nuclei เจอ 90% ของเทสต์ที่มี SQL injection จริง ส่วน Burp Pro เจอ 69% จุดแข็งฝั่งโค้ดคือการตรวจ crypto/hash/random ที่อ่อน
-ZAP + Nuclei ไม่เจอ LDAP หรือ XPath injection เมื่อรวมผล Wapiti ที่สแกนครบรอบ คะแนนเป็น 26 สำหรับ LDAP, 58 สำหรับ path traversal และ 40 สำหรับ XPath ผล LDAP และ "Possible …" ของ path traversal เป็นผลจากการอนุมานที่มีความน่าเชื่อถือระดับ "ต่ำ"
-DAST ยังไม่มี browser crawl, การ login หลายขั้นตอน หรือการทดสอบ business logic การตรวจ DOM XSS ต้องใช้ AJAX spider ของ ZAP กับ Chrome ที่เวอร์ชันตรงกับ ChromeDriver ส่วน rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นใช้ opengrep-rules)
+ZAP + Nuclei ไม่เจอ LDAP หรือ XPath injection เมื่อเพิ่ม Wapiti ด้วย `--wapiti-minutes 90` คะแนนเป็น 44 สำหรับ LDAP, 30 สำหรับ path traversal และ 40 สำหรับ XPath ผล LDAP และ "Possible …" ของ path traversal เป็นผลจากการอนุมานที่มีความน่าเชื่อถือระดับ "ต่ำ"
+DAST ยังตรวจ DOM XSS, การ login หลายขั้นตอน หรือ business logic ไม่ได้ (AJAX spider และ rule DOM XSS ของ ZAP ไม่เจอ DOM XSS ใน Juice Shop จึงไม่ได้เปิดไว้ ดู BENCHMARK.md) ส่วน rule ของเราเองยังมีแค่ภาษา Java (ภาษาอื่นใช้ opengrep-rules)
 rule Java ของ VAScope เขียนและจูนโดยดูเฉพาะข้อเลขคู่ของ OWASP Benchmark แล้ววัดข้อเลขคี่ทีหลังครั้งเดียว ได้ 77 ซึ่งสูงกว่าครึ่งที่จูน (71) เป็นหลักฐานสนับสนุนว่า rule ใช้กับข้อที่ไม่เคยเห็นระหว่างจูนได้ดี แต่ยังสรุปไม่ได้ว่าไม่มี overfitting เพราะมีข้อทดสอบที่คล้ายกันข้ามชุด
 FindSecBugs ถูกทดลองแล้วไม่ช่วยเพิ่มผล (คะแนนลดลงเมื่อรวมกับ Semgrep) จึงไม่ได้ใส่เข้า pipeline
 sqlmap ไม่ได้ใส่เข้า pipeline เพราะ license ของ sqlmap ถือว่าโปรแกรมที่สั่งรันแล้วอ่านผลของมันเป็น derived work (ใช้ตรวจยืนยันด้วยมือได้ตามปกติ)
@@ -100,7 +101,7 @@ Snyk หรือ SAST ที่ export SARIF ได้ (CodeQL, Snyk Code, Chec
 |---|---|---|---|---|
 | 1. หาเป้าหมาย | subfinder, httpx, naabu, Nmap, katana (+ Amass) | หา subdomain, เว็บ, port, service, URL | รายชื่อ asset ในหัวข้อขอบเขต | Censys ASM / Cortex Xpanse |
 | 2. Network / Server | Greenbone CE + Nuclei | หา CVE ของ OS และ service | CVE, CVSS, plugin ID | **Nessus Professional** |
-| 3. Web app | ZAP + Nuclei + Wapiti (OWASP Benchmark ได้ 34.2 จาก ZAP + Nuclei ที่ใช้ค่าเริ่มต้น และ 39.3 เมื่อรวม Wapiti ที่สแกนครบรอบ) | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + หลักฐาน | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
+| 3. Web app | ZAP + Nuclei + Wapiti (OWASP Benchmark ได้ 36.9 เมื่อใช้ `--wapiti-minutes 90` และ 34.2 จาก ZAP + Nuclei อย่างเดียว) | หา XSS, SQLi, ค่าตั้งที่ผิด | CWE + หลักฐาน | **Burp Suite Professional** (Invicti/Acunetix ถ้าต้องการสแกนอัตโนมัติ) |
 | 4. Dependency / Container | Trivy + Grype (Syft) | หา library และ image ที่มี CVE | CVE + เวอร์ชันที่ต้องอัปเกรด | Snyk / Black Duck |
 | 5. SSL/TLS | testssl.sh + Nuclei | ตรวจ protocol, cipher, certificate | ผลการตั้งค่า TLS | ไม่ต้องซื้อ ใช้ตัวฟรีก็พอ |
 | 6. Secret ที่หลุด | TruffleHog + Gitleaks | หา key/password ที่หลุด | ชื่อ rule, ไฟล์และบรรทัดที่พบ | GitGuardian |
