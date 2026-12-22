@@ -370,18 +370,24 @@ def image_keys(ref):
     return [f"pkg:docker/{'/'.join(parts)}"] + ([f'name:{parts[1]}'] if parts[0] == 'library' else []), tag
 
 
-def small_text(path, limit):
-    """the start of a regular file in the scanned tree; None for a link, device or FIFO planted there"""
+def small_text(path, root, limit):
+    """a regular file inside the scanned tree, links resolved; None for a link out of it, a device, a FIFO,
+    or a file longer than limit"""
+    real = os.path.realpath(path)
+    if os.path.commonpath([real, root]) != root:
+        return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     with os.fdopen(fd, errors='replace') as fh:
-        return fh.read(limit) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+        text = fh.read(limit + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    return text if text is not None and len(text) <= limit else None
 
 
-def components(out, root):
-    """(lookup keys, version, where) for SBOM packages, Dockerfile and compose images, and runtime version files"""
+def components(out, root, skipped):
+    """(lookup keys, version, where) for SBOM packages, Dockerfile and compose images, and runtime version files.
+    Files that could not be read whole go to skipped: their versions are unknown, not clean."""
     p = os.path.join(out, 'sbom.cdx.json')
     stack = list(json.load(open(p)).get('components') or []) if os.path.exists(p) else []
     while stack:
@@ -394,18 +400,24 @@ def components(out, root):
                                              if x.get('name') == 'syft:location:0:path'), '')
     if not (root and os.path.isdir(root)):
         return
+    real = os.path.realpath(root)
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in PRUNE]
         for name in files:
             path, low = os.path.join(d, name), name.lower()
-            if name in VERSION_FILES:
-                text = small_text(path, 200) or ''
-                yield [f'name:{VERSION_FILES[name]}'], (text.splitlines() or [''])[0].strip(), relpath(path, root)
-            elif low.startswith('dockerfile') or low.endswith('.dockerfile') or \
-                    re.fullmatch(r'(docker-)?compose[\w.-]*\.ya?ml', low):
-                for ref in IMAGE.findall(small_text(path, 1 << 20) or ''):
+            docker = low.startswith('dockerfile') or low.endswith('.dockerfile') or \
+                re.fullmatch(r'(docker-)?compose[\w.-]*\.ya?ml', low)
+            if name not in VERSION_FILES and not docker:
+                continue
+            text = small_text(path, real, 1 << 20 if docker else 200)
+            if text is None:
+                skipped.append(relpath(path, root))
+            elif docker:
+                for ref in IMAGE.findall(text):
                     if hit := image_keys(ref):
                         yield hit[0], hit[1], f'{relpath(path, root)} ({ref})'
+            else:
+                yield [f'name:{VERSION_FILES[name]}'], (text.splitlines() or [''])[0].strip(), relpath(path, root)
 
 
 def release(product, ver):
@@ -432,7 +444,8 @@ def load_eol(F, out, root):
             index.setdefault(f'name:{n.lower()}', p)
     today, horizon = date.today().isoformat(), (date.today() + timedelta(days=730)).isoformat()
     checked = 0
-    for keys, ver, where in components(out, root):
+    skipped = []
+    for keys, ver, where in components(out, root, skipped):
         p = next((index[k] for k in keys if k in index), None)
         r = p and release(p, ver)
         if not r:
@@ -463,7 +476,8 @@ def load_eol(F, out, root):
               fix=f"อัปเกรดเป็น {label} {to['name']} หรือใหม่กว่า" if to else
               f'เปลี่ยนไปใช้ซอฟต์แวร์ที่ยังได้รับการสนับสนุนแทน {label}',
               refs=[f"https://endoflife.date/{p['name']}"])
-    return f"endoflife.date {str(data.get('generated_at', ''))[:10]}: เทียบรุ่นได้ {checked} รายการ"
+    note = f", อ่านไม่ได้ {len(skipped)} ไฟล์: {', '.join(skipped[:3])}" if skipped else ''
+    return f"endoflife.date {str(data.get('generated_at', ''))[:10]}: เทียบรุ่นได้ {checked} รายการ{note}", not skipped
 
 
 def owasp(f):
@@ -732,7 +746,20 @@ def overlap(a, b):
     return not a or not b or bool(set(a.split(', ')) & set(b.split(', ')))
 
 
-def compare(rows, previous, ran, meta):
+def scanned(out):
+    """web origins that answered and hosts nmap found up this round: the only places a fix can show"""
+    p = os.path.join(out, 'httpx.json')
+    sites = {hostport(x['url']) for x in (json.load(open(p)) if os.path.exists(p) else None) or []
+             if isinstance(x, dict) and isinstance(x.get('url'), str)}
+    up, p = set(), os.path.join(out, 'nmap.xml')
+    if os.path.exists(p) and os.path.getsize(p):
+        for h in ET.parse(p).getroot().iter('host'):
+            if h.find('status') is not None and h.find('status').get('state') == 'up':
+                up |= {a.get('addr') for a in h.iter('address')} | {n.get('name') for n in h.iter('hostname')}
+    return sites, up
+
+
+def compare(rows, previous, ran, meta, out):
     """each finding against an earlier report.xlsx: still found, new, fixed, or not checked this round"""
     from openpyxl import load_workbook
     wb = load_workbook(previous, read_only=True)
@@ -764,20 +791,18 @@ def compare(rows, previous, ran, meta):
             f['status'] = v[ix['สถานะ']]
         diff.append(('ยังพบ' if v else 'ใหม่', f['severity'], f['category'], f['title'], f['asset'],
                      v[ix['สถานะ']] if v else None))
-    targets = meta.get('targets') or []
-    hosts = {urlparse(t if '://' in t else '//' + t).hostname for t in targets}
-    sites = {hostport(t) for t in targets}  # a bare host is probed on any web port: its host alone is in scope
-    bare = {urlparse('//' + t).hostname for t in targets if '://' not in t and not urlparse('//' + t).port}
+    # a site that was down this round, or a target that was only requested, proves nothing
+    sites, up = scanned(out)
     was = (before or 'active / authenticated').split(' / ')
     covers = (meta.get('active') or was[0] != 'active') and (meta.get('authenticated') or was[-1] != 'authenticated')
     for v in pool:
         # fixed only when a tool that found it ran cleanly over the same scope; anything else is not proof
         cat, asset = v[ix['ประเภท']], str(v[ix['Asset ที่พบ']])
         tools = {t.strip() for t in str(v[ix['เครื่องมือที่พบ']] or '').split(',')}
-        if cat == 'Web':
-            scope = covers and (asset in sites or asset.rsplit(':', 1)[0] in bare)
+        if cat in ('Web', 'TLS'):
+            scope = asset in sites and (covers or cat == 'TLS')
         else:
-            scope = asset.rsplit(':', 1)[0] in hosts if cat in ('Network', 'TLS') else bool(meta.get('code_path'))
+            scope = asset.rsplit(':', 1)[0] in up if cat == 'Network' else bool(meta.get('code_path'))
         diff.append(('แก้แล้ว' if tools & ran and scope else 'ไม่ได้ตรวจรอบนี้', v[ix['ระดับ']], cat, v[ix['เรื่อง']],
                      asset, v[ix['สถานะ']]))
     return sorted(diff, key=lambda d: (DIFF.index(d[0]), SEV.index(d[1]) if d[1] in SEV else len(SEV)))
@@ -794,9 +819,10 @@ def build(out, previous=None):
             tools.append(name.split('.')[0])
     epss, kev, info = load_feeds({c for f in F.values() for c in f['cve']})
     # an optional check must not cost the report: a failure is printed and shown on the summary sheet
+    eol_whole = False
     try:
         if eol := load_eol(F, out, meta.get('code_path')):
-            info['eol'] = eol
+            info['eol'], eol_whole = eol
             tools.append('endoflife.date')
     except (KeyError, TypeError, AttributeError, ValueError, OSError) as e:
         info['eol'] = f'ตรวจไม่สำเร็จ ({type(e).__name__})'
@@ -810,10 +836,11 @@ def build(out, previous=None):
         ran = {t for t in tools if not status or status.get(t, {}).get('status') == 'success'}
         ran |= {'opengrep'} if 'semgrep' in ran else set()  # the SAST stage is keyed semgrep whichever engine ran
         # end-of-life findings come from the SBOM and the source tree: both must be there this round
-        eol_full = os.path.exists(os.path.join(out, 'sbom.cdx.json')) and os.path.isdir(meta.get('code_path') or '')
+        eol_full = eol_whole and os.path.exists(os.path.join(out, 'sbom.cdx.json')) and \
+            os.path.isdir(meta.get('code_path') or '')
         ran = ran - {'endoflife.date'} | ({'endoflife.date'} if 'endoflife.date' in tools and eol_full else set())
         try:
-            diff = compare(rows, previous, ran, meta)
+            diff = compare(rows, previous, ran, meta, out)
             info['previous'] = os.path.basename(previous)
         except Exception as e:  # openpyxl raises many types for a file that is not a VAScope report
             info['previous'] = f'อ่านไม่ได้: {os.path.basename(previous)} ({type(e).__name__})'
@@ -909,6 +936,7 @@ def selftest():
          'cwe': ['CWE-89: SQL Injection'], 'references': []}]})
     w('testssl.json', [{'id': 'TLS1', 'ip': 'x.test/10.0.0.1', 'port': '443', 'severity': 'HIGH',
                         'finding': '=HYPERLINK("http://evil.test","x")'}])
+    w('httpx.json', [{'url': 'https://x.test'}])
     w('meta.json', {'code_path': src, 'targets': ['https://x.test/'],
                     'versions': {'semgrep': 'opengrep 2.2.0 (rules: VAScope)'},
                     'tools': {**{t: {'status': 'success'} for t in ('trivy', 'syft', 'grype', 'semgrep', 'zap')},
@@ -1008,6 +1036,13 @@ def selftest():
     states = [r[0] for r in lw(path)[CS].iter_rows(min_row=2, values_only=True) if r[3] == 'c@1.0: same title']
     assert states == ['ยังพบ', 'ใหม่', 'แก้แล้ว'], states
 
+    # the site did not answer this round: its earlier findings are not fixed
+    w('httpx.json', [])
+    path, rows = build(d, prev)
+    assert next(r[0] for r in lw(path)[CS].iter_rows(min_row=2, values_only=True) if r[3] == 'Old XSS') == \
+        'ไม่ได้ตรวจรอบนี้', 'a site that was down counted as fixed'
+    w('httpx.json', [{'url': 'https://x.test'}])
+
     # an active round followed by a passive one proves nothing about active findings; nor does a round without the SBOM
     wb = lw(prev)
     next(r for r in wb['สรุป'].iter_rows() if r[0].value == MODE)[1].value = 'active / unauthenticated'
@@ -1019,14 +1054,17 @@ def selftest():
     assert next(v for k, v in diff.items() if k.startswith('Next.js 14')) == 'ไม่ได้ตรวจรอบนี้', diff
     assert next(v for k, v in diff.items() if k.startswith('Node.js 18')) == 'ยังพบ', diff
 
-    # Dockerfile and version files are read only when regular, and only their start
+    # Dockerfile and version files are read only when regular and inside the tree; the rest is reported unread
     os.symlink('/dev/zero', os.path.join(src, 'Dockerfile.zero'))
+    os.symlink(os.path.join(src, 'compose.yaml'), os.path.join(src, 'compose.link.yaml'))
     os.mkfifo(os.path.join(src, '.node-version'))
     w('src/compose.yml', '\n' * 200000 + 'image: node:16\n')
-    t0 = time.time()
-    found = list(components(d, src))
+    t0, skipped = time.time(), []
+    found = list(components(d, src, skipped))
     assert time.time() - t0 < 5, 'reading the scanned tree stalled'
+    assert sorted(skipped) == ['.node-version', 'Dockerfile.zero'], skipped
     assert any(k == ['pkg:docker/library/node', 'name:node'] and v == '16' for k, v, _ in found), found
+    assert any(where.startswith('compose.link.yaml') for _, _, where in found), 'a link inside the tree was not read'
 
     # a broken earlier file or end-of-life dataset is reported on the summary sheet; the report is still written
     w('not-a-report.xlsx', 'plain text')
