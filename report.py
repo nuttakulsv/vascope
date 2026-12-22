@@ -348,7 +348,9 @@ PRUNE = {'node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'target', '
 # [ \t], not \s: a match must stay on one line, or blank lines make the search quadratic
 IMAGE = re.compile(r'^[ \t]*(?:FROM[ \t]+(?:--platform=\S+[ \t]+)?|image:[ \t]*["\']?)([^\s"\'#]+)'
                    r'(?:[ \t]+AS[ \t]+([\w.-]+))?', re.M | re.I)
-ARG = re.compile(r'^[ \t]*ARG[ \t]+(\w+)=["\']?([^\s"\'$]+)', re.M | re.I)
+# a whole-line default of bounded length: anything else (two names, a $ in it) leaves the name unresolved
+ARG = re.compile(r'^[ \t]*ARG[ \t]+(\w+)=(["\']?)([^\s"\'$]{1,128})\2[ \t]*$', re.M | re.I)
+VAR = re.compile(r'\$(?:\{(\w+)\}|(\w+))')  # ${NODE:-20} and other modifier forms keep their $
 
 
 def eol_data():
@@ -417,12 +419,14 @@ def components(out, root, skipped):
             if text is None:
                 skipped.append(cut(relpath(path, root), 120))
             elif docker:
-                args, stages = {}, {'scratch'}
-                for k, v in ARG.findall(text):
-                    args.setdefault(k, v)  # the first is the global one a FROM line can use
+                # only an ARG before the first FROM can be used in a FROM line
+                first = re.search(r'^[ \t]*FROM[ \t]', text, re.M | re.I)
+                args = {k: v for k, _, v in ARG.findall(text[:first.start()] if first else '')}
+                stages = {'scratch'}
                 for ref, stage in IMAGE.findall(text):
-                    ref = re.sub(r'\$\{?(\w+)\}?', lambda m: args.get(m.group(1), m.group(0)), ref)
-                    if '$' in ref:  # a build variable with no default: which image is unknown
+                    if len(ref) <= 256 and ref.count('$') <= 4:  # bounds what substitution can build
+                        ref = VAR.sub(lambda m: args.get(m[1] or m[2], m[0]), ref)
+                    if '$' in ref or len(ref) > 256:  # a variable with no default, or no plausible image
                         skipped.append(cut(f'{relpath(path, root)} ({ref})', 120))
                     elif ref.lower() not in stages:  # a name only an earlier FROM ... AS gave is a stage
                         keys, tag = image_keys(ref)
@@ -1107,11 +1111,16 @@ def selftest():
     os.symlink(os.path.join(src, 'compose.yaml'), os.path.join(src, 'compose.link.yaml'))
     os.mkfifo(os.path.join(src, '.node-version'))
     w('src/compose.yml', '\n' * 200000 + 'image: node:16\n')
-    w('src/Dockerfile.var', '# copy this as node\nFROM ${BASE}\nFROM node\n')  # no stage named node
+    w('src/Dockerfile.var', '# copy this as node\nARG TAG\nARG A=' + 'x' * 128 + '\nFROM ${BASE}\nFROM node\n'
+                            'FROM node:${TAG}\nFROM node:${NODE:-20}\nARG LATE=16\nFROM node:${LATE}\n'
+                            'FROM node:' + '$A' * 100000 + '\n')  # no stage node, no defaults, no blow-up
     t0, skipped = time.time(), []
     found = list(components(d, src, skipped))
     assert time.time() - t0 < 5, 'reading the scanned tree stalled'
-    assert sorted(skipped) == ['.node-version', 'Dockerfile.var (${BASE})', 'Dockerfile.zero'], skipped
+    for x in ('.node-version', 'Dockerfile.zero', 'Dockerfile.var (${BASE})', 'Dockerfile.var (node:${TAG})',
+              'Dockerfile.var (node:${NODE:-20})', 'Dockerfile.var (node:${LATE})'):
+        assert x in skipped, (x, skipped)
+    assert len(skipped) == 7 and any(x.startswith('Dockerfile.var (node:$A$A') for x in skipped), skipped
     assert any(where == 'Dockerfile.var (node)' and v == '' for _, v, where in found), found
     assert any(k == ['pkg:docker/library/node', 'name:node'] and v == '16' for k, v, _ in found), found
     assert any(where.startswith('compose.link.yaml') for _, _, where in found), 'a link inside the tree was not read'
